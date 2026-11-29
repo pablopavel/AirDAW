@@ -27,7 +27,7 @@ add_library(airdaw_core STATIC
   core/src/work_pool.cpp
   core/src/render.cpp
   core/src/analysis.cpp
-  core/src/resample.cpp core/src/automation.cpp)
+  core/src/resample.cpp core/src/automation.cpp core/src/drums.cpp)
 find_package(Threads REQUIRED)
 target_include_directories(airdaw_core PUBLIC core/include)
 target_link_libraries(airdaw_core PUBLIC airwin-registry Threads::Threads)
@@ -64,7 +64,8 @@ if(AIRDAW_BUILD_APP)
     app/ui/Overview.cpp app/ui/InsertPanel.cpp app/ui/DisplayPanel.cpp app/ui/TakesBar.cpp app/ui/AppIcon.cpp
     app/ui/tools/ToolSet.cpp app/ui/tools/Tools.cpp app/ui/tools/HitMeter.cpp app/midi/MidiControl.cpp app/ui/PluginsPanel.cpp
     app/Export.cpp app/MfEncoder.cpp app/ui/ExportDialog.cpp app/AutomationRecorder.cpp
-    app/Import.cpp app/ui/ImportDialog.cpp app/SystemCapture.cpp)
+    app/Import.cpp app/ui/ImportDialog.cpp app/SystemCapture.cpp
+    app/ui/DrumMachine.cpp)
   target_include_directories(AirDAW PRIVATE app)
   target_compile_definitions(AirDAW PRIVATE
     JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_LADSPA=0 JUCE_PLUGINHOST_LV2=0 JUCE_PLUGINHOST_AU=0 JUCE_APPLICATION_NAME_STRING="AirDAW" JUCE_APPLICATION_VERSION_STRING="0.1.0")

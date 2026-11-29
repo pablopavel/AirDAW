@@ -1,5 +1,6 @@
 // Song overview (mockup #tl): elapsed LCD | bar ruler over the summed waveform of the active takes with playhead and
-// loop region | total LCD. Click seeks; Shift+drag sets a loop region; drag the region's edges to adjust it.
+// loop region | total LCD. Click seeks; Ctrl+drag sets a loop region on bars (Shift+drag: anywhere); drag the region's
+// edges to adjust it (they snap to bars; hold Shift to place them freely).
 // The bar ruler shows the tempo map: double-click a bar to add a tempo / time-signature change there, click a marker
 // to edit it, drag it to move it by whole bars, right-click it to delete it.
 #pragma once
@@ -27,6 +28,7 @@ class Overview : public juce::Component, public juce::TooltipClient {
   juce::Rectangle<float> ruler() const;
   void paintRuler(juce::Graphics&);
   int barAtX(float x) const;           // 1-based bar under x
+  double snapToBar(double sample) const;  // the nearest bar line
   int markerAt(juce::Point<float> p) const;  // the change (1-based bar) whose marker is under p, or -1
   void editTempo(int bar, juce::Rectangle<int> near);
   struct Marker { int bar; juce::Rectangle<float> r; };

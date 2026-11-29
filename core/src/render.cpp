@@ -12,7 +12,7 @@ int64_t songEnd(Engine& e) {
   int64_t end = 0;
   for (int t = 0; t < kMaxTracks; ++t)
     end = std::max(end, e.trackEnd(t));  // the active take and any comp sections
-  return end;
+  return std::max(end, e.drumEnd());     // and the drum machine's last note, rung out
 }
 
 RenderResult renderMix(Engine& e, const std::string& path, const RenderOptions& o, const std::function<bool(double)>& progress) {

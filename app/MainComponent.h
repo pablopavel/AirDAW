@@ -7,6 +7,7 @@
 #include "Export.h"
 #include "Import.h"
 #include "ui/ImportDialog.h"
+#include "ui/DrumMachine.h"
 #include "ui/ExportDialog.h"
 #include "PluginWindow.h"
 #include "ui/AirLookAndFeel.h"
@@ -105,8 +106,13 @@ class MainComponent : public juce::Component, public juce::DragAndDropContainer,
   void startImport(std::vector<importer::FileInfo> files, const ui::ImportChoice& c);
   int emptyTrack(const std::vector<int>& taken);  // a shown track with no takes and no plugins, or -1
   std::unique_ptr<ui::ImportWindow> importWin_;
+  std::unique_ptr<ui::DrumWindow> drumWin_;  // the drum machine
+  void showDrums();
+  int drumBpb_ = -1;  // the time signature the drum patterns were laid out with
   juce::String sysError_;
-  juce::uint32 snapHoldUntil_ = 0;  // test hook: the snapshot waits until then  // the last system audio error shown
+  juce::Component::SafePointer<juce::Component> keysOn_;  // the window this listens to for shortcuts
+  juce::uint32 snapHoldUntil_ = 0;
+  double perfSum_ = 0, perfMax_ = 0; int perfN_ = 0;  // the main timer's cost (test hook "perf")  // test hook: the snapshot waits until then  // the last system audio error shown
   std::function<void()> onImportDone;  // test hook
  public:
   bool isInterestedInFileDrag(const juce::StringArray& files) override;

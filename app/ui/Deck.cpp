@@ -269,7 +269,7 @@ void Deck::showClickMenu() {
   m.addSectionHeader("Click sound");
   for (int s = 0; s < airdaw::kNumClickSounds; ++s) m.addItem(1 + s, airdaw::clickSoundName(s), true, e->metronome().sound.load() == s);
   m.addSeparator();
-  m.addItem(100, juce::String(juce::CharPointer_UTF8("Metronome settingsâ¦")));
+  m.addItem(100, juce::String(juce::CharPointer_UTF8("Metronome settings\xe2\x80\xa6")));
   m.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea(keys_.localAreaToGlobal(keys_.keyRect(TransportKeys::Click).toNearestInt())),
                   [this](int r) {
                     if (r == 100) { if (onAudio) onAudio(); return; }

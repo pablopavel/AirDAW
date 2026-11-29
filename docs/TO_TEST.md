@@ -35,6 +35,21 @@ newer (the workflow checks every Monday).
 - [ ] Track stems / bus stems (with and without the mix): one numbered file per playing track or bus in the stems folder; together they sound like the mix; "Master inserts on stems" off leaves the master's plugins out.
 - [ ] Cancel during an export removes its files; an export with a soloed track only has the soloed ones.
 
+## Drum machine (the DRUMS strip, first in the mixer > Drum machine)
+- [ ] The window stays in front of AirDAW when you click the mixer, closes only with its close button or the Drum machine button (lit while open), and drags smoothly.
+- [ ] Click the pads (grey rubber, pad 1 bottom left; the LED above lights on a hit): each sounds at once; the 4 built-in kits (Analog, Punch, Electro, Lo-Fi) load from "Load a kit"; the closed hat cuts off the open hat.
+- [ ] MIDI: your controller's pads / keys play the pads (General MIDI notes by default); Learn assigns a note to the selected pad; a note mapped in MIDI Learn doesn't play a pad.
+- [ ] Piano roll: click adds a note, drag moves (Alt: off the grid), drag the right edge lengthens, double-click / right-click deletes, Ctrl+drag selects, Ctrl+C / V / D, Delete, Q quantises (with swing); it plays in time and the playhead follows.
+- [ ] Velocity button (V): click and hold a note, drag up / down (Shift: finer) to set its velocity; grabbing a selected note moves the selection together.
+- [ ] Recording: arm (R on the strip or Rec arm), press Record, play pads (mouse or MIDI): the hits become notes (on the grid with "Quantise while recording"); loop passes add to them.
+- [ ] Patterns: 32 slots (lit when they have notes); click a slot to edit it; click an empty bar on the song row to place it, click a placed pattern to open it, Ctrl+click replaces, right-click removes; Copy to next empty / Clear pattern; "Patterns to timeline"; a 3/4 tempo change reads a pattern in 3/4.
+- [ ] Sound picker: categories (Kicks, Snares, Hi-hats, ...) open on hover, search works, Your samples lists the project's drum files; Level / Pan / Tune knobs (double-click resets).
+- [ ] Sounds: Load file onto a pad (WAV / MP3 / FLAC...); Sample a pad from In 1 / a stereo pair / System audio (silence trimmed); Save kit, then load it in another project (its files come too).
+- [ ] The drum channel: inserts, fader, pan, mute / solo, route to a bus, automation; it saves with the project (Save As moves its files), Ctrl+Z undoes note edits, an export includes it and "Track stems" gives it its own stem.
+
+## Loop region
+- [ ] Dragging a loop edge on the overview snaps to bars; holding Shift places it freely. Ctrl+drag makes a new region on bars, Shift+drag anywhere. The Loop button's whole-song region ends on a bar line.
+
 ## System audio input (a track's In button > System audio)
 - [ ] Pick System audio on a track, arm it, play a YouTube video and record: the take has the video's sound, clean (no clicks or dropouts), at the right pitch.
 - [ ] A long capture (10+ minutes) stays clean; changing Windows' default output device while it runs switches to the new one.

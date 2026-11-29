@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 #include "airdaw/automation.h"
+#include "airdaw/drums.h"
 #include "airdaw/fx_host.h"
 #include "airdaw/insert.h"
 #include "airdaw/spsc.h"
@@ -24,6 +25,8 @@ constexpr int kMaxTracks = 24;
 constexpr int kNumBuses = 4;
 constexpr int kMaxInserts = 32;  // per channel (the UI shows one Inserts button, no slot count)
 constexpr int kMaxBlock = 8192;
+// Channel ids: 0..23 tracks, 100..103 buses, 200 master, 300 the drum machine (kDrumChannel, drums.h).
+inline bool validChannelId(int id) { return (id >= 0 && id < kMaxTracks) || (id >= 100 && id < 100 + kNumBuses) || id == 200 || id == 300; }
 
 enum class Route : int { Master = 0, Bus1, Bus2, Bus3, Bus4 };  // value-1 = bus index
 
@@ -67,6 +70,9 @@ struct TempoSection { double start, beat; int bpb, bar; };
 int tempoSections(const TempoMap* m, double bpm0, int bpb0, double sampleRate, TempoSection* out);
 double barAtSample(const TempoSection* s, int n, double sample);  // 0 = start of bar 1 (fractional)
 double sampleAtBar(const TempoSection* s, int n, double bar);
+double beatAtSample(const TempoSection* s, int n, double sample);  // beats from the start of the song
+double sampleAtBeat(const TempoSection* s, int n, double beat);
+double beatAtBar(const TempoSection* s, int n, double bar);         // bar: 0 = start of bar 1
 
 // A reference track for A/B listening: decoded stereo audio at the engine's sample rate.
 struct Reference {
@@ -135,6 +141,7 @@ class Engine {
   Channel& track(int i) { return tracks_[i]; }
   Channel& bus(int i) { return buses_[i]; }
   Channel& master() { return master_; }
+  Channel& drums() { return drums_; }  // the drum machine's channel (id kDrumChannel)
 
   // --- UI thread ---
   // channelId: 0..23 tracks, 100..103 buses, 200 master.
@@ -201,6 +208,30 @@ class Engine {
   bool trackFrameAt(int track, int64_t p, float& l, float& r) const;
   int64_t trackEnd(int track) const;  // end of everything the track plays (0 = nothing)
 
+  // --- drum machine (UI thread unless noted) ---
+  DrumPad& pad(int i) { return pads_[(size_t)i]; }
+  // A sound for a pad: "synth:<kit>/<sound>" or a WAV file (converted to this rate). Kept for the engine's lifetime
+  // and shared by every pad that uses the same source. nullptr: unknown sound or unreadable file.
+  const DrumSample* drumSample(const std::string& source);
+  bool setPadSound(int pad, const std::string& source, const std::string& name);  // false: could not load it
+  // The arrangement. Published as a flat note list (see DrumSong::flatten); call republishDrums() after the tempo map
+  // or the time signature changes (patterns are placed by bar).
+  void setDrumSong(DrumSong s);
+  const DrumSong& drumSong() const { return drumSong_; }
+  int drumSongVersion() const { return drumVersion_; }  // changes with every setDrumSong (the editor notices undo)
+  void republishDrums();
+  void hitPad(int pad, float vel);      // plays a pad now (UI thread)
+  void hitPadMidi(int pad, float vel);  // plays a pad now (the MIDI input thread)
+  int64_t drumEnd();                    // the sample where the last drum note has rung out (0: none)
+  // Beats <-> samples with the current tempo map (UI helpers).
+  double beatAtSample(double sample) const;
+  double sampleAtBeat(double beat) const;
+  double beatAtBar(int bar) const;
+  int beatsPerBarAt(int bar) const;
+  // Sampling a pad from an input: while on, the chosen inputs are copied into a ring the UI reads (stereo, interleaved).
+  void setSamplerInput(int l, int r) { samplerR_.store(r); samplerL_.store(l); }
+  size_t readSamplerTap(float* interleaved, size_t maxFrames);
+
   // --- automation (UI thread) ---
   // Publishes a new set of lanes (it replaces the old set). While the transport plays, the audio thread sets each lane's
   // control (the channel's gainDb / trimDb / pan / chainMix atomics, or the plugin's parameter) to the lane's value,
@@ -249,6 +280,9 @@ class Engine {
   struct SegCtx;
   void processTrack(int ti, const SegCtx& c);
   bool applyAutomation(int64_t pos);  // audio thread; false: no lanes
+  void processDrums(const SegCtx& c, bool anySolo);  // audio thread: voices, then the channel
+  void startVoice(int pad, float vel, int offset);    // audio thread
+  void publishDrums();
   void dropInsertLanes(const InsertProcessor* fx);  // UI thread
   void processBus(int bi, int n, bool anyBusSolo);
   Channel* resolve(int id);
@@ -288,7 +322,7 @@ class Engine {
   std::array<Channel, kNumBuses> buses_;
   Channel master_;
   // UI-side ownership map (what the UI believes is installed).
-  std::array<std::array<std::unique_ptr<InsertProcessor>, kMaxInserts>, kMaxTracks + kNumBuses + 1> owned_;
+  std::array<std::array<std::unique_ptr<InsertProcessor>, kMaxInserts>, kMaxTracks + kNumBuses + 2> owned_;  // + master, drums
   std::vector<std::unique_ptr<InsertProcessor>> retiring_;
   InsertFactory factory_;  // removed, awaiting return from audio thread
   Spsc<Cmd, 1024> toAudio_;
@@ -299,8 +333,27 @@ class Engine {
   std::array<std::vector<float>, 2> work_;
   std::array<std::array<std::vector<float>, 2>, kMaxTracks> trackBuf_;
   // Per channel (tracks, buses, master): dry L/R for the wet / dry, a parallel group's input L/R and its sum L/R.
-  std::array<std::array<std::vector<float>, 6>, kMaxTracks + kNumBuses + 1> chainBuf_;
+  std::array<std::array<std::vector<float>, 6>, kMaxTracks + kNumBuses + 2> chainBuf_;
   std::array<char, kMaxTracks> trackLive_{};
+  // Drum machine
+  Channel drums_;
+  std::array<DrumPad, kDrumPads> pads_;
+  DrumSong drumSong_;
+  int drumVersion_ = 0;
+  std::vector<std::pair<std::string, std::unique_ptr<DrumSample>>> drumSamples_;  // loaded sounds, by source
+  std::atomic<const DrumSequence*> drumSeq_{nullptr};
+  std::atomic<const DrumSequence*> drumHazard_{nullptr};
+  std::unique_ptr<DrumSequence> drumSeqUi_;
+  std::vector<std::unique_ptr<DrumSequence>> drumRetired_;
+  struct Hit { int pad; float vel; };
+  Spsc<Hit, 256> uiHits_, midiHits_;
+  struct Voice { const DrumSample* s = nullptr; double pos = 0, inc = 1; float gl = 0, gr = 0; int pad = -1, delay = 0, fadeAt = -1; float fade = 1.f; uint64_t age = 0; };
+  static constexpr int kVoices = 64;
+  std::array<Voice, kVoices> voices_;
+  uint64_t voiceAge_ = 0;
+  std::array<std::vector<float>, 2> drumBuf_;
+  std::atomic<int> samplerL_{-1}, samplerR_{-1};
+  FloatRing samplerTap_{1u << 21};  // ~10 s of stereo at 96 kHz
   // Automation: the published set (audio thread reads), what the UI last published, and older sets waiting to be freed.
   // The audio thread marks the set it is reading in autoHazard_, so the UI frees only sets nobody can still be reading.
   std::atomic<const Automation*> auto_{nullptr};

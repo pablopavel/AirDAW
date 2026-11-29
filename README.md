@@ -26,6 +26,10 @@ Runs on Windows 11 with ASIO (tested with a Black Lion Revolution 2x2 at 96 kHz 
   gain, mute, solo, polarity; click-free ramps; lock-free insert changes; multi-core processing with bit-identical
   output for any thread count; metronome (never recorded) with count-in, tap tempo, seven click sounds and a
   tempo map (tempo / time-signature changes by bar, edited on a bar ruler or as a list).
+  **Drum machine** on a fixed channel: 16 pads (mouse or MIDI, learnable notes), four synthesised kits, your own sounds
+  from files or sampled from any input (incl. System audio), saved kits, choke groups, tune / level / pan per pad, and a
+  piano roll with velocity lane, grid, quantise and swing; notes on one Timeline or as Patterns placed on bars, played
+  sample-accurately through tempo changes, recorded from pad hits, included in exports and stems.
   **Automation** of faders, trim, pan, chain mix and every plugin knob: right-click a control > Record automation, then
   move it while the song plays (Latch: it keeps writing until you stop); the engine plays the lanes back every 256
   samples, exports include them, and a red dot marks a control that has automation.

@@ -6,10 +6,12 @@ namespace ui {
 void Mixer::restyle() {
   for (auto& s : tracks_) s->resized();
   for (auto& s : buses_) s->resized();
+  drums_->resized();
   master_.resized();
 }
 
 Mixer::Mixer(AppCtx& ctx) : ctx_(ctx), master_(ctx) {
+  drums_ = std::make_unique<Strip>(ctx, airdaw::kDrumChannel); content_.addAndMakeVisible(*drums_);
   for (int i = 0; i < airdaw::kMaxTracks; ++i) { tracks_.push_back(std::make_unique<Strip>(ctx, i)); content_.addChildComponent(*tracks_.back()); }
   for (int b = 0; b < airdaw::kNumBuses; ++b) { buses_.push_back(std::make_unique<Strip>(ctx, 100 + b)); content_.addAndMakeVisible(*buses_.back()); }
   resetOrder();
@@ -55,12 +57,14 @@ void Mixer::sync() {
   if (unhid && onRemovedChanged) onRemovedChanged();
   for (int t = 0; t < shown_; ++t) if (!removed_[(size_t)t]) tracks_[(size_t)t]->sync();
   for (auto& b : buses_) b->sync();
+  drums_->sync();
   master_.sync();
 }
 
 void Mixer::relayout() {
   const int h = juce::jmax(200, view_.getHeight() - (view_.isHorizontalScrollBarShown() ? view_.getScrollBarThickness() : 0));
   int x = 0, visible = 0;
+  drums_->setBounds(x, 0, Strip::kWidth, h); x += Strip::kWidth;
   for (int t : order_) {
     auto& s = *tracks_[(size_t)t];
     const bool show = t < shown_ && !removed_[(size_t)t];

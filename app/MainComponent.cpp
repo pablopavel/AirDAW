@@ -73,6 +73,11 @@ MainComponent::MainComponent(bool snapshotMode) : snapshotMode_(snapshotMode) {
   };
   ctx_.removeTrack = [this](int t) { removeTrack(t); };
   ctx_.duplicateTrack = [this](int t) { duplicateTrack(t); };
+  ctx_.showDrums = [this] { showDrums(); };
+  ctx_.drumsOpen = [this] { return drumWin_ != nullptr; };
+  ctx_.undoStep = [this](bool redo) { undoStep(redo); };
+  ctx_.save = [this](bool as) { saveSession(as); };
+  ctx_.projectFolder = [this] { return sessionFolder(); };
   mixer_.onRemovedChanged = [this] { setProjectValue("removedTracks", mixer_.removedTracks()); };
   mixer_.onOrderChanged = [this] { setProjectValue("stripOrder", mixer_.stripOrder()); };
   ctx_.isCardOpen = [this](int ch, int slot) { return inserts_.isOpen(ch, slot); };
@@ -168,6 +173,13 @@ MainComponent::MainComponent(bool snapshotMode) : snapshotMode_(snapshotMode) {
     h.setProjectValue = [this](const juce::String& k, const juce::var& v) { setProjectValue(k, v); };
     h.note = [this](const juce::String& s) { note(s); };
     h.changed = [this] { midiChanged(); };
+    h.drumNote = [this](int note, float vel, int pad, juce::int64 pos) {  // recorded here even with the window closed
+      if (drumWin_) { drumWin_->content().midiNote(note, vel, pad, pos); return; }
+      if (auto* e = bridge_.engine(); e && pad >= 0) {
+        const double grid = props_->getBoolValue("drums.inputQuantise", true) ? (std::array<double, 6>{1.0, 0.5, 0.25, 0.125, 1.0 / 3.0, 1.0 / 6.0})[(size_t)juce::jlimit(1, 6, props_->getIntValue("drums.grid", 3)) - 1] : 0.0;
+        ui::recordDrumHit(*e, pad, vel, pos, grid, 0);
+      }
+    };
     stamp("MIDI: opening controllers");
     midi_ = std::make_unique<ui::MidiControl>(devices_, *props_, std::move(h), !snapshotMode_);
     stamp("MIDI: ready");
@@ -190,7 +202,9 @@ MainComponent::~MainComponent() {
   pluginWindow_.reset();
   pluginInfo_.reset();
   exportWin_.reset(); exportJob_.reset();  // an export in progress stops; its window goes
+  drumWin_.reset();
   importWin_.reset();
+  if (auto* top = keysOn_.getComponent()) top->removeKeyListener(this);
   settings_.reset();
   dock_.setPlugin(nullptr);
   devices_.removeAudioCallback(&bridge_);
@@ -389,7 +403,7 @@ void MainComponent::transport(ui::TransportKeys::Key k) {
     case ui::TransportKeys::Rec: {
       if (tr.recording.load()) { e->stopRecording(); break; }  // punch out, keep playing
       if (!requireAudio("Recording")) return;
-      bool any = false;
+      bool any = e->drums().armed.load();  // an armed drum machine records pad hits as notes
       for (int t = 0; t < airdaw::kMaxTracks; ++t) any |= e->track(t).armed.load();
       if (!any) { note("No track is armed: press R on a track first", true); return; }
       auto dir = sessionFolder().getChildFile("audio"); dir.createDirectory();
@@ -406,6 +420,11 @@ void MainComponent::transport(ui::TransportKeys::Key k) {
         auto end = airdaw::songEnd(*e);
         const bool empty = end <= (juce::int64)(e->sampleRate() * 0.25);
         if (empty) end = (juce::int64)(e->sampleRate() * 60.0 / juce::jmax(20.f, e->metronome().bpm.load()) * 4 * juce::jmax(1, e->metronome().beatsPerBar.load()));
+        if (!empty) {  // to the end of the bar the song ends in (the loop edges sit on bars)
+          airdaw::TempoSection sec[airdaw::kMaxTempoChanges + 1];
+          const int ns = airdaw::tempoSections(e->tempoMap(), e->metronome().bpm.load(), e->metronome().beatsPerBar.load(), e->sampleRate(), sec);
+          end = (juce::int64)std::llround(airdaw::sampleAtBar(sec, ns, std::ceil(airdaw::barAtSample(sec, ns, (double)end) - 1e-9)));
+        }
         tr.loopIn = 0; tr.loopOut = end; tr.loopOn = true;
         note(empty ? "Loop on: 4 bars from the start (drag the markers on the overview to move them)"
                    : "Loop on: the whole song (drag the markers on the overview to move them)");
@@ -697,6 +716,26 @@ void MainComponent::saveProjectAs(const juce::File& chosen) {
       e->setTakePath(t, i, it->second.toStdString());
     }
 
+  {  // drum pads playing files: into <project>/drums
+    auto drums = dir.getChildFile("drums");
+    for (int i = 0; i < airdaw::kDrumPads; ++i) {
+      auto& p = e->pad(i);
+      const juce::String srcPath(p.source);
+      if (srcPath.isEmpty() || srcPath.startsWith("synth:")) continue;
+      const juce::File src(srcPath);
+      if (src.isAChildOf(drums)) continue;
+      auto it = relocated.find(src.getFullPathName());
+      if (it == relocated.end()) {
+        if (!src.existsAsFile() || !drums.createDirectory()) { ++failed; continue; }
+        auto dst = drums.getChildFile(src.getFileName());
+        if (dst.exists()) dst = dst.getNonexistentSibling(false);
+        const bool move = fromScratch && src.isAChildOf(scratchFolder());
+        if (!(move ? src.moveFileTo(dst) : src.copyFileTo(dst))) { ++failed; continue; }
+        it = relocated.emplace(src.getFullPathName(), dst.getFullPathName()).first;
+      }
+      e->setPadSound(i, it->second.toStdString(), p.name);
+    }
+  }
   auto r = airdaw::saveSession(*e, file.getFullPathName().toStdString());
   if (!r.ok) { note("SAVE FAILED: " + r.error); return; }
   if (fromScratch) {  // this session's crash copies follow it, so they never prompt for recovery in Untitled again
@@ -775,6 +814,19 @@ void MainComponent::collectTakes() {
     if (t.droppedFrames) note("WARNING: disk fell behind, " + juce::String((int)t.droppedFrames) + " frames dropped on track " + juce::String(t.track + 1));
   }
   for (auto& err : e->pollRecordingErrors()) note("RECORDING FAILED: " + juce::String::fromUTF8(err.c_str()) + " - the take was not saved", true);
+}
+
+// ---------------------------------------------------------------- drum machine
+void setOwnerWindow(void* child, void* owner);  // Platform.cpp
+
+// The Drum machine button opens the window, or closes it when it is open. It is owned by the main window: it stays in
+// front of it (clicking the mixer never hides it) and only closes with its close button or the Drum machine button.
+void MainComponent::showDrums() {
+  if (drumWin_) { drumWin_.reset(); return; }
+  drumWin_ = std::make_unique<ui::DrumWindow>(ctx_);
+  drumWin_->onClose = [this] { juce::MessageManager::callAsync([this] { drumWin_.reset(); }); };
+  if (auto* top = getTopLevelComponent(); top && top->getPeer() && drumWin_->getPeer())
+    setOwnerWindow(drumWin_->getPeer()->getNativeHandle(), top->getPeer()->getNativeHandle());
 }
 
 // ---------------------------------------------------------------- import
@@ -1010,7 +1062,14 @@ void MainComponent::openPluginWindow(int ch, int slot) {
 
 // ---------------------------------------------------------------- timer
 void MainComponent::timerCallback() {
+  const double perfT0 = juce::Time::getMillisecondCounterHiRes();
+  struct PerfGuard { double t0; MainComponent* m; ~PerfGuard() { const double d = juce::Time::getMillisecondCounterHiRes() - t0; m->perfSum_ += d; m->perfMax_ = juce::jmax(m->perfMax_, d); ++m->perfN_; } } perfGuard{perfT0, this};
   ++tick_;
+  // Shortcuts (Ctrl+S, Ctrl+Z ...) also when no control has the keyboard focus: the window itself then gets the keys.
+  if (auto* top = getTopLevelComponent(); top && top != this && keysOn_.getComponent() != top) { top->addKeyListener(this); keysOn_ = top; }
+  // A secondary window being dragged (the drum machine): the main window updates 5 times a second meanwhile, so the
+  // message thread has time for the drag (a full repaint of this window costs ~25 ms).
+  if (juce::Time::getMillisecondCounter() - ctx_.windowMovedAt < 300 && tick_ % 6 != 0) return;
   // Pixel shift (OLED burn-in care, mockup): the whole window moves by up to 2 px every 45 s.
   if (T().pixelShift && !snapshotMode_ && tick_ % (45 * 30) == 0) {
     juce::Random rng;
@@ -1020,6 +1079,8 @@ void MainComponent::timerCallback() {
   if (e && tick_ % 15 == 0) {  // system audio: captured while a shown track uses it
     bool want = false;
     for (int t = 0; t < mixer_.tracksShown(); ++t) want |= e->track(t).inputL.load() == kSystemInL;
+    want |= ctx_.samplingSystem;  // a drum pad being sampled from it
+    if (const int bpb = e->metronome().beatsPerBar.load(); bpb != drumBpb_) { drumBpb_ = bpb; e->republishDrums(); }
     if (want != bridge_.systemAudio.active()) {
       bridge_.systemAudio.setActive(want);
       if (want) note("System audio: capturing what Windows plays");
@@ -1041,6 +1102,11 @@ void MainComponent::timerCallback() {
     mixLoud_ = std::make_unique<airdaw::LoudnessMeter>(e->sampleRate());
     refLoud_ = std::make_unique<airdaw::LoudnessMeter>(e->sampleRate());
     e->monitor().refSync = props_->getBoolValue("reference.sync", false);
+    {  // a fresh engine (no project loaded yet): the default drum kit
+      bool any = false; for (int i = 0; i < airdaw::kDrumPads; ++i) any |= !e->pad(i).source.empty();
+      if (!any) airdaw::loadDrumKit(*e, airdaw::synthKits().front().name);
+    }
+    if (drumWin_) drumWin_.reset();  // it shows the old engine's pads
     if (!metroDefaulted_ && !snapshotMode_) { metroDefaulted_ = true; ui::AppCtx::applyMetronomeDefaults(*e, *props_); }  // fresh launch
     tapBuf_.assign(2 * 16384, 0.f);
     e->setMasterTapEnabled(true);
@@ -1575,6 +1641,74 @@ void MainComponent::runScenario(const juce::String& nameIn) {
         juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw-sysaudio.txt").replaceWithText(*log);
       });
   }
+  if (name == "drums-sound") {  // test hook: the drum sound picker (inline: a background app's call-out closes at once)
+    showDrums();
+    juce::Component::SafePointer<MainComponent> sp(this);
+    juce::Timer::callAfterDelay(300, [sp] { if (sp && sp->drumWin_) { sp->drumWin_->content().selectPad(1); sp->drumWin_->content().showSoundPicker(true); } });
+  }
+  if (name == "drums" || name == "drums-pat") {  // test hook: the drum machine with a two-bar beat (or two patterns on the song)
+    airdaw::DrumSong song;
+    std::vector<airdaw::DrumNote> beat;
+    for (int b = 0; b < 8; ++b) {
+      if (b % 4 == 0 || b == 6) beat.push_back({b * 1.0, 0.25, 0, 0.95f});
+      if (b % 4 == 2) beat.push_back({b * 1.0, 0.25, 1, 0.85f});
+      for (int k = 0; k < 2; ++k) beat.push_back({b + k * 0.5, 0.25, 3, k ? 0.45f : 0.7f});
+    }
+    beat.push_back({7.5, 0.25, 4, 0.6f}); beat.push_back({7.0, 0.25, 2, 0.8f});
+    if (name == "drums") song.timeline = beat;
+    else {
+      song.mode = airdaw::DrumSong::Patterns;
+      airdaw::DrumPattern a; a.name = "Pattern A"; a.bars = 2; a.notes = beat;
+      airdaw::DrumPattern b2 = a; b2.name = "Pattern B"; b2.bars = 1; b2.notes.clear();
+      for (int k = 0; k < 16; ++k) b2.notes.push_back({k * 0.25, 0.25, k % 4 == 0 ? 0 : 3, k % 4 == 0 ? 1.f : 0.5f});
+      song.patterns = {a, b2}; song.placements = {{0, 0}, {2, 0}, {4, 1}, {5, 1}, {6, 0}};
+    }
+    e->setDrumSong(song);
+    e->drums().armed = true;
+    showDrums();
+    if (drumWin_) { drumWin_->setSize(1400, 820); drumWin_->content().selectPad(3); }
+  }
+  if (name == "drums-rec") {  // test hook: pad hits while recording become notes (timeline, then a pattern); %TEMP%/airdaw-drumrec.txt
+    e->setDrumSong({});
+    e->drums().armed = true;
+    auto out = std::make_shared<juce::String>();
+    auto dump = [this, out](const char* what) {
+      auto* en = bridge_.engine();
+      *out << what << " mode=" << en->drumSong().mode << " timeline=" << (int)en->drumSong().timeline.size();
+      for (auto& n : en->drumSong().timeline) *out << " [" << n.beat << " p" << n.pad << " v" << n.vel << "]";
+      for (auto& p : en->drumSong().patterns) { *out << " | " << juce::String(p.name) << ":"; for (auto& n : p.notes) *out << " [" << n.beat << " p" << n.pad << "]"; }
+      *out << " placements=" << (int)en->drumSong().placements.size() << "\n";
+    };
+    // not recording: nothing is written
+    ui::recordDrumHit(*e, 0, 1.f, 1000, 0.25, 0);
+    dump("stopped");
+    e->transport().seek(0); e->transport().record();
+    juce::Timer::callAfterDelay(300, [this, dump, out] {
+      auto* en = bridge_.engine(); auto& tr = en->transport();
+      const double sr = en->sampleRate();  // 120 BPM: a beat is half a second
+      ui::recordDrumHit(*en, 0, 1.f, (juce::int64)(sr * 0.5 * 1.03), 0.25, 0);  // just after beat 1: snaps to 1
+      ui::recordDrumHit(*en, 1, 0.5f, (juce::int64)(sr * 0.5 * 2.6), 0.0, 0);    // unquantised: 2.6
+      dump("timeline");
+      auto s2 = en->drumSong(); s2.mode = airdaw::DrumSong::Patterns; s2.patterns.clear(); s2.placements.clear(); en->setDrumSong(s2);
+      ui::recordDrumHit(*en, 3, 0.8f, (juce::int64)(sr * 0.5 * 9.24), 0.25, 0);  // bar 3, beat 1.25 of it: makes a placement
+      ui::recordDrumHit(*en, 3, 0.8f, (juce::int64)(sr * 0.5 * 10.0), 0.25, 0);  // same placement, beat 2
+      dump("patterns");
+      tr.stop();
+      juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw-drumrec.txt").replaceWithText(*out);
+    });
+  }
+  if (name == "perf") {  // test hook: the main timer's cost over 4 s, and the paint cost, to %TEMP%/airdaw-perf.txt
+    perfSum_ = perfMax_ = 0; perfN_ = 0;
+    snapHoldUntil_ = juce::Time::getMillisecondCounter() + 4500;
+    juce::Timer::callAfterDelay(4000, [this] {
+      const double t0 = juce::Time::getMillisecondCounterHiRes();
+      auto img = createComponentSnapshot(getLocalBounds(), true, 1.f);
+      const double paint = juce::Time::getMillisecondCounterHiRes() - t0;
+      juce::String o; o << "timer avg " << juce::String(perfSum_ / juce::jmax(1, perfN_), 2) << " ms, max " << juce::String(perfMax_, 2) << " ms over " << perfN_
+                        << " ticks; full paint " << juce::String(paint, 1) << " ms";
+      juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw-perf.txt").replaceWithText(o);
+    });
+  }
   if (name == "chain") {  // test hook: track 1's chain saved to a temp preset, loaded onto track 2 (old plugin replaced)
     e->setInsert(0, 0, "ToTape8"); e->setInsert(0, 1, "Galactic"); e->track(0).chainMix = 0.7f;
     e->setInsert(1, 3, "Density2");
@@ -1755,6 +1889,7 @@ void MainComponent::snapshotWhenDone(const juce::File& png, const juce::String& 
   if (settings_ && settings_->isVisible()) top = settings_.get();  // "settings" scenario: the Audio window
   if (exportWin_ && exportWin_->isVisible()) top = exportWin_.get();  // "exportdlg": the Export window
   if (importWin_ && importWin_->isVisible()) top = importWin_.get();  // "import": the Import window
+  if (drumWin_ && drumWin_->isVisible()) top = drumWin_.get();  // "drums": the drum machine
   auto img = top->createComponentSnapshot(top->getLocalBounds(), true, 1.f);
   png.deleteFile();
   juce::FileOutputStream out(png);

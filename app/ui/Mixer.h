@@ -42,6 +42,7 @@ class Mixer : public juce::Component {
   juce::Viewport view_;
   juce::Component content_;
   std::vector<std::unique_ptr<Strip>> tracks_, buses_;
+  std::unique_ptr<Strip> drums_;  // the drum machine: fixed, first
   juce::TextButton add_;
   MasterStrip master_;
   int shown_ = 8;

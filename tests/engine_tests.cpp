@@ -866,6 +866,68 @@ static void testAutomation() {
   std::printf("automation: lane values, passes, playback, plugin lanes, save / load, undo\n");
 }
 
+static void testDrums() {
+  // every built-in sound renders, in range, no NaN
+  int sounds = 0;
+  for (auto& k : synthKits())
+    for (auto& snd : k.sounds) {
+      DrumSample d; const bool ok = synthDrum(k.name, snd, SR, d);
+      float pk = 0; bool bad = false; for (float v : d.l) { pk = std::max(pk, std::fabs(v)); bad |= !std::isfinite(v); }
+      CHECK(ok && d.l.size() > 100 && pk > 0.3f && pk <= 1.0f && !bad, "drums: %s/%s renders (peak %f)", k.name.c_str(), snd.c_str(), pk);
+      ++sounds;
+    }
+  CHECK(sounds == 64, "drums: 4 kits of 16 (%d)", sounds);
+  // patterns laid out by bar (4/4 then 3/4 from bar 3)
+  DrumSong song; song.mode = DrumSong::Patterns;
+  DrumPattern pat; pat.bars = 1; pat.notes = {{0.0, 0.25, 0, 1.f}, {2.5, 0.25, 1, 1.f}, {3.5, 0.25, 1, 1.f}};
+  song.patterns.push_back(pat); song.placements = {{0, 0}, {3, 0}};
+  auto flat = song.flatten({0, 4, 8, 11, 14}, {4, 4, 4, 3, 3});
+  CHECK(flat.size() == 5 && flat[0].beat == 0.0 && flat[1].beat == 2.5 && flat[3].beat == 11.0 && flat[4].beat == 13.5,
+        "drums: patterns placed by bar, cut to a 3/4 bar (%zu notes)", flat.size());
+  // beats <-> samples through a tempo change (120 4/4, bar 3: 60 3/4)
+  Engine e(SR);
+  e.metronome().bpm = 120.f; e.metronome().beatsPerBar = 4;
+  e.setTempoMap({{3, 60.f, 3}});
+  CHECK(std::fabs(e.beatAtBar(2) - 8.0) < 1e-9 && std::fabs(e.beatAtBar(3) - 11.0) < 1e-9, "drums: beats at bars");
+  CHECK(std::fabs(e.sampleAtBeat(8.0) - 4.0 * SR) < 1e-6 && std::fabs(e.sampleAtBeat(9.0) - 5.0 * SR) < 1e-6 && std::fabs(e.beatAtSample(5.0 * SR) - 9.0) < 1e-9,
+        "drums: samples at beats across the change");
+  e.setTempoMap({});
+  // a note plays on its exact sample
+  loadDrumKit(e, "Analog");
+  { DrumSong t; t.timeline = {{1.0, 0.25, 0, 1.f}}; e.setDrumSong(t); }
+  std::vector<float> o(2 * 512); float* op[2] = {o.data(), o.data() + 512};
+  e.transport().seek(0); e.transport().play();
+  int64_t first = -1;
+  for (int64_t pos = 0; pos < 60000 && first < 0; pos += 512) {
+    e.process(nullptr, 0, op, 2, 512);
+    for (int i = 0; i < 512; ++i) if (o[(size_t)i] != 0.f) { first = pos + i; break; }
+  }
+  CHECK(first == 48000, "drums: the kick starts on beat 2 at sample %lld (want 48000)", (long long)first);
+  e.transport().stop();
+  CHECK(songEnd(e) > 48000 + (int64_t)(SR * 0.3), "drums: the song end includes the drum note rung out (%lld)", (long long)songEnd(e));
+  // a pad hit plays at once, even stopped; muted channel is silent
+  for (int b = 0; b < 400; ++b) e.process(nullptr, 0, op, 2, 512);  // let it ring out
+  e.hitPad(1, 1.f); e.process(nullptr, 0, op, 2, 512);
+  float pk = 0; for (int i = 0; i < 512; ++i) pk = std::max(pk, std::fabs(o[(size_t)i]));
+  CHECK(pk > 0.05f, "drums: a pad hit sounds while stopped (%f)", pk);
+  // saved and loaded: pads, arrangement, the channel
+  e.pad(2).tune = 3.f; e.pad(2).choke = 2; e.pad(5).midiNote = 60; e.drums().gainDb = -4.f;
+  { DrumSong t = song; t.timeline = {{0.5, 0.25, 3, 0.5f}}; e.setDrumSong(t); }
+  const auto path = tmpDir() + "/drums.airdaw";
+  CHECK(saveSession(e, path).ok, "drums: save");
+  Engine e2(SR); auto lr = loadSession(e2, path);
+  CHECK(lr.ok && lr.warnings.empty(), "drums: load (%s)", lr.warnings.empty() ? "" : lr.warnings[0].c_str());
+  CHECK(e2.pad(2).tune.load() == 3.f && e2.pad(2).choke.load() == 2 && e2.pad(5).midiNote == 60 && e2.pad(0).sample.load()
+        && e2.pad(0).source == "synth:Analog/Kick" && std::fabs(e2.drums().gainDb.load() + 4.f) < 1e-6f, "drums: pads and channel come back");
+  CHECK(e2.drumSong().mode == DrumSong::Patterns && e2.drumSong().patterns.size() == 1 && e2.drumSong().placements.size() == 2
+        && e2.drumSong().timeline.size() == 1 && std::fabs(e2.drumSong().timeline[0].vel - 0.5f) < 1e-6f, "drums: arrangement comes back");
+  // a session from before the drum machine gets the default kit
+  const auto blankPath = tmpDir() + "/blank.airdaw";
+  Engine e4(SR); { Engine blank(SR); saveSession(blank, blankPath); } loadSession(e4, blankPath);
+  CHECK(e4.pad(0).sample.load() && e4.pad(15).sample.load() && e4.pad(0).midiNote == 36, "drums: a new project has the default kit");
+  std::printf("drum machine: 64 synthesised sounds, patterns by bar, beats through tempo changes, sample-exact notes, save / load\n");
+}
+
 int main() {
   // 1. Registry
   auto fx = listEffects();
@@ -972,6 +1034,7 @@ int main() {
   testChainPreset();
   testResampler();
   testAutomation();
+  testDrums();
   testInputMix();
   testUndoState();
   testMonitoringAndLayering();
@@ -997,6 +1060,7 @@ int main() {
     // a take on disk
     { Engine r(SR); r.track(0).inputL = 0; r.track(0).armed = true; r.track(0).name = "Vox"; long k = 0; r.startRecording(dir); stream(r, k, 3000); r.stopRecording(); stream(r, k, 100); r.flushRecording();
       auto f = r.pollFinishedTakes(); a.track(5).name = "Vox2"; if (!f.empty()) { a.addTake(5, f[0].path, 777); a.setActiveTake(5, 0); } }
+    loadDrumKit(a, "Analog");  // (a session without drum settings loads the default kit)
     auto sr = saveSession(a, sess); CHECK(sr.ok, "save: %s", sr.error.c_str());
     Engine b(SR); auto lr = loadSession(b, sess); CHECK(lr.ok, "load: %s", lr.error.c_str());
     for (auto& w : lr.warnings) std::printf("  warning: %s\n", w.c_str());

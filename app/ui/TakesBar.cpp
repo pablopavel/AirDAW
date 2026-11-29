@@ -15,7 +15,7 @@ TakesBar::TakesBar(AppCtx& ctx) : ctx_(ctx) {
   view_.setViewedComponent(&row_, false);
   view_.setScrollBarsShown(false, true, false, true);
   view_.setScrollBarThickness(6);
-  loop_.setTooltip("Loop on/off (Shift+drag on the overview to set a new region)");
+  loop_.setTooltip("Loop on/off (Ctrl+drag on the overview sets a new region on bars, Shift+drag anywhere; its edges snap to bars, Shift: freely)");
   loop_.onClick = [this] { if (auto* e = ctx_.engine()) e->transport().loopOn = !e->transport().loopOn.load(); };
   keep_.setTooltip("Star the selected take so Delete unkept leaves it alone");
   keep_.onClick = [this] {

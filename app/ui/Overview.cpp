@@ -232,6 +232,14 @@ void Overview::mouseDoubleClick(const juce::MouseEvent& e) {
   editTempo(juce::jmax(1, bar), juce::Rectangle<int>((int)e.position.x - 2, (int)ruler().getY(), 4, (int)kRulerH));
 }
 
+// The nearest bar line to sample s (the tempo map's bars).
+double Overview::snapToBar(double s) const {
+  auto* e = ctx_.engine(); if (!e) return s;
+  airdaw::TempoSection sec[airdaw::kMaxTempoChanges + 1];
+  const int n = airdaw::tempoSections(e->tempoMap(), e->metronome().bpm.load(), e->metronome().beatsPerBar.load(), sr_, sec);
+  return airdaw::sampleAtBar(sec, n, std::round(juce::jmax(0.0, airdaw::barAtSample(sec, n, s))));
+}
+
 void Overview::mouseMove(const juce::MouseEvent& e) {
   if (ruler().expanded(0.f, 2.f).contains(e.position)) {
     setMouseCursor(markerAt(e.position) > 1 ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::PointingHandCursor);
@@ -250,7 +258,7 @@ void Overview::mouseDown(const juce::MouseEvent& e) {
     if (e.mods.isPopupMenu()) {
       juce::PopupMenu menu;
       const int bar = m > 0 ? m : barAtX(e.position.x);
-      if (m > 0) { menu.addItem(1, juce::String(juce::CharPointer_UTF8("Editâ¦"))); if (m > 1) menu.addItem(2, "Delete change"); }
+      if (m > 0) { menu.addItem(1, juce::String(juce::CharPointer_UTF8("Edit\xe2\x80\xa6"))); if (m > 1) menu.addItem(2, "Delete change"); }
       else if (bar >= 2) menu.addItem(3, "Add tempo change at bar " + juce::String(bar));
       const auto near = juce::Rectangle<int>((int)e.position.x - 2, (int)ruler().getY(), 4, (int)kRulerH);
       menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withMousePosition(),
@@ -268,7 +276,9 @@ void Overview::mouseDown(const juce::MouseEvent& e) {
   auto* en = ctx_.engine(); if (!en || !bar().expanded(0, 4).contains(e.position)) { drag_ = Drag::None; return; }
   if (loopOut_ > loopIn_ && std::abs(e.position.x - xAt((double)loopIn_)) < 8.f) drag_ = Drag::LoopIn;
   else if (loopOut_ > loopIn_ && std::abs(e.position.x - xAt((double)loopOut_)) < 8.f) drag_ = Drag::LoopOut;
-  else if (e.mods.isShiftDown()) { drag_ = Drag::NewLoop; dragAnchor_ = sampleAt(e.position.x); }
+  else if (e.mods.isShiftDown() || e.mods.isCommandDown()) {  // a new region: Ctrl snaps it to bars, Shift places it freely
+    drag_ = Drag::NewLoop; dragAnchor_ = e.mods.isShiftDown() ? sampleAt(e.position.x) : snapToBar(sampleAt(e.position.x));
+  }
   else { drag_ = Drag::Seek; en->transport().seek((juce::int64)sampleAt(e.position.x)); }
 }
 
@@ -282,7 +292,9 @@ void Overview::mouseDrag(const juce::MouseEvent& e) {
   }
   if (tempoDrag_ > 0) return;
   auto& tr = en->transport();
-  const double s = sampleAt(e.position.x), minLen = sr_ * 0.25;
+  // Loop edges snap to bars; holding Shift places them freely (fine tuning).
+  const bool loopDrag = drag_ == Drag::NewLoop || drag_ == Drag::LoopIn || drag_ == Drag::LoopOut;
+  const double s = loopDrag && !e.mods.isShiftDown() ? snapToBar(sampleAt(e.position.x)) : sampleAt(e.position.x), minLen = sr_ * 0.25;
   switch (drag_) {
     case Drag::Seek: tr.seek((juce::int64)s); break;
     case Drag::NewLoop: tr.loopIn = (juce::int64)juce::jmin(s, dragAnchor_); tr.loopOut = (juce::int64)juce::jmax(s, dragAnchor_); break;

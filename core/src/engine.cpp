@@ -1,4 +1,6 @@
 #include "airdaw/engine.h"
+#include "airdaw/resample.h"
+#include "airdaw/wav_io.h"
 #include <thread>
 #include <algorithm>
 #include <cmath>
@@ -19,6 +21,9 @@ Engine::Engine(double sampleRate) : sr_(sampleRate) {
   for (auto& c : work_) c.assign(kMaxBlock, 0.f);
   for (auto& t : trackBuf_) for (auto& c : t) c.assign(kMaxBlock, 0.f);
   for (auto& b : chainBuf_) for (auto& c : b) c.assign(kMaxBlock, 0.f);
+  for (auto& c : drumBuf_) c.assign(kMaxBlock, 0.f);
+  drums_.name = "Drums"; drums_.stereo = true;
+  drumSeqUi_ = std::make_unique<DrumSequence>();
   for (int i = 0; i < kMaxTracks; ++i) tracks_[i].name = "TRACK " + std::to_string(i + 1);
   for (int i = 0; i < kNumBuses; ++i) { buses_[i].name = "BUS " + std::to_string(i + 1); buses_[i].stereo = true; }
   master_.name = "MASTER"; master_.stereo = true;
@@ -104,6 +109,29 @@ double barAtSample(const TempoSection* s, int n, double sample) {
   int k = 0; while (k + 1 < n && sample >= s[k + 1].start) ++k;
   return s[k].bar + (sample - s[k].start) / (s[k].beat * s[k].bpb);
 }
+// Beats are counted section by section (a 3/4 bar has 3 of them).
+double beatAtBar(const TempoSection* s, int n, double bar) {
+  double beats = 0.0;
+  for (int k = 0; k < n; ++k) {
+    const double end = k + 1 < n ? (double)s[k + 1].bar : 1e18;
+    if (bar <= end) return beats + (bar - s[k].bar) * s[k].bpb;
+    beats += (end - s[k].bar) * s[k].bpb;
+  }
+  return beats;
+}
+double beatAtSample(const TempoSection* s, int n, double sample) {
+  int k = 0; while (k + 1 < n && sample >= s[k + 1].start) ++k;
+  return beatAtBar(s, n, s[k].bar) + (sample - s[k].start) / s[k].beat;
+}
+double sampleAtBeat(const TempoSection* s, int n, double beat) {
+  double beats = 0.0; int k = 0;
+  for (; k + 1 < n; ++k) {
+    const double next = beats + (double)(s[k + 1].bar - s[k].bar) * s[k].bpb;
+    if (beat < next) break;
+    beats = next;
+  }
+  return s[k].start + (beat - beats) * s[k].beat;
+}
 double sampleAtBar(const TempoSection* s, int n, double bar) {
   int k = 0; while (k + 1 < n && bar >= s[k + 1].bar) ++k;
   return s[k].start + (bar - s[k].bar) * s[k].bpb * s[k].beat;
@@ -118,10 +146,13 @@ void Engine::setTempoMap(std::vector<TempoChange> changes) {
     clean.push_back(c);
     if ((int)clean.size() == kMaxTempoChanges) break;
   }
-  if (clean.empty()) { tempo_.store(nullptr); return; }
-  auto m = std::make_unique<TempoMap>(); m->changes = std::move(clean);
-  tempo_.store(m.get());
-  tempoMaps_.push_back(std::move(m));
+  if (clean.empty()) tempo_.store(nullptr);
+  else {
+    auto m = std::make_unique<TempoMap>(); m->changes = std::move(clean);
+    tempo_.store(m.get());
+    tempoMaps_.push_back(std::move(m));
+  }
+  publishDrums();  // patterns are placed by bar
 }
 
 // ---------------- click ----------------
@@ -398,12 +429,14 @@ Channel* Engine::resolve(int id) {
   if (id >= 0 && id < kMaxTracks) return &tracks_[id];
   if (id >= 100 && id < 100 + kNumBuses) return &buses_[id - 100];
   if (id == 200) return &master_;
+  if (id == kDrumChannel) return &drums_;
   return nullptr;
 }
 
 static int ownedIndex(int id) {
   if (id >= 0 && id < kMaxTracks) return id;
   if (id >= 100 && id < 104) return kMaxTracks + (id - 100);
+  if (id == kDrumChannel) return kMaxTracks + kNumBuses + 1;
   return kMaxTracks + kNumBuses;  // master
 }
 
@@ -624,6 +657,190 @@ void Engine::processBus(int bi, int n, bool anyBusSolo) {
   updateMeter(b.meter, bl, br, n);
 }
 
+// ---------------------------------------------------------------- drum machine
+const DrumSample* Engine::drumSample(const std::string& source) {
+  for (auto& [k, s] : drumSamples_) if (k == source) return s.get();
+  auto s = std::make_unique<DrumSample>();
+  if (source.rfind("synth:", 0) == 0) {
+    const std::string rest = source.substr(6); const size_t slash = rest.find('/');
+    if (slash == std::string::npos || !synthDrum(rest.substr(0, slash), rest.substr(slash + 1), sr_, *s)) return nullptr;
+  } else {
+    WavData w;
+    if (!readWav(source, w) || w.left.empty()) return nullptr;
+    if (w.sampleRate > 0 && std::abs(w.sampleRate - sr_) > 0.5) {  // to this rate
+      const int ch = w.right.empty() ? 1 : 2;
+      std::vector<float> inter(w.left.size() * (size_t)ch), out;
+      for (size_t i = 0; i < w.left.size(); ++i) { inter[i * ch] = w.left[i]; if (ch == 2) inter[i * 2 + 1] = w.right[i]; }
+      Resampler rs(w.sampleRate, sr_, ch);
+      rs.process(inter.data(), w.left.size(), out); rs.finish(out);
+      const size_t frames = out.size() / (size_t)ch;
+      s->l.resize(frames); if (ch == 2) s->r.resize(frames);
+      for (size_t i = 0; i < frames; ++i) { s->l[i] = out[i * ch]; if (ch == 2) s->r[i] = out[i * 2 + 1]; }
+    } else { s->l = std::move(w.left); s->r = std::move(w.right); }
+    s->source = source;
+  }
+  drumSamples_.emplace_back(source, std::move(s));
+  return drumSamples_.back().second.get();
+}
+
+bool Engine::setPadSound(int pad, const std::string& source, const std::string& name) {
+  if (pad < 0 || pad >= kDrumPads) return false;
+  auto& p = pads_[(size_t)pad];
+  if (source.empty()) { p.sample.store(nullptr); p.source.clear(); p.name = name; return true; }
+  const DrumSample* s = drumSample(source);
+  if (!s) return false;
+  p.sample.store(s); p.source = source; p.name = name;
+  return true;
+}
+
+void Engine::setDrumSong(DrumSong s) { drumSong_ = std::move(s); ++drumVersion_; publishDrums(); }
+void Engine::republishDrums() { publishDrums(); }
+
+void Engine::publishDrums() {
+  // where each bar starts, in beats (as far as the placements reach)
+  TempoSection sec[kMaxTempoChanges + 1];
+  const int ns = tempoSections(tempo_.load(), metro_.bpm.load(), metro_.beatsPerBar.load(), sr_, sec);
+  int lastBar = 0;
+  for (auto& pl : drumSong_.placements)
+    if (pl.pattern >= 0 && pl.pattern < (int)drumSong_.patterns.size()) lastBar = std::max(lastBar, pl.bar + drumSong_.patterns[(size_t)pl.pattern].bars + 1);
+  std::vector<double> beats; std::vector<int> bpb;
+  for (int b = 0; b <= lastBar; ++b) {
+    beats.push_back(airdaw::beatAtBar(sec, ns, b));
+    int k = 0; while (k + 1 < ns && b >= sec[k + 1].bar) ++k;
+    bpb.push_back(sec[k].bpb);
+  }
+  auto fresh = std::make_unique<DrumSequence>();
+  fresh->notes = drumSong_.flatten(beats, bpb);
+  for (auto& n : fresh->notes) fresh->endBeat = std::max(fresh->endBeat, n.beat + n.len);
+  drumSeq_.store(fresh.get());
+  drumRetired_.push_back(std::move(drumSeqUi_));
+  drumSeqUi_ = std::move(fresh);
+  const DrumSequence* busy = drumHazard_.load();
+  drumRetired_.erase(std::remove_if(drumRetired_.begin(), drumRetired_.end(), [busy](const auto& p) { return p.get() != busy; }),
+                     drumRetired_.end());
+}
+
+void Engine::hitPad(int pad, float vel) { if (pad >= 0 && pad < kDrumPads) uiHits_.push({pad, std::clamp(vel, 0.f, 1.f)}); }
+void Engine::hitPadMidi(int pad, float vel) { if (pad >= 0 && pad < kDrumPads) midiHits_.push({pad, std::clamp(vel, 0.f, 1.f)}); }
+
+double Engine::beatAtSample(double sample) const {
+  TempoSection sec[kMaxTempoChanges + 1];
+  const int ns = tempoSections(tempo_.load(), metro_.bpm.load(), metro_.beatsPerBar.load(), sr_, sec);
+  return airdaw::beatAtSample(sec, ns, sample);
+}
+double Engine::sampleAtBeat(double beat) const {
+  TempoSection sec[kMaxTempoChanges + 1];
+  const int ns = tempoSections(tempo_.load(), metro_.bpm.load(), metro_.beatsPerBar.load(), sr_, sec);
+  return airdaw::sampleAtBeat(sec, ns, beat);
+}
+double Engine::beatAtBar(int bar) const {
+  TempoSection sec[kMaxTempoChanges + 1];
+  const int ns = tempoSections(tempo_.load(), metro_.bpm.load(), metro_.beatsPerBar.load(), sr_, sec);
+  return airdaw::beatAtBar(sec, ns, bar);
+}
+int Engine::beatsPerBarAt(int bar) const {
+  TempoSection sec[kMaxTempoChanges + 1];
+  const int ns = tempoSections(tempo_.load(), metro_.bpm.load(), metro_.beatsPerBar.load(), sr_, sec);
+  int k = 0; while (k + 1 < ns && bar >= sec[k + 1].bar) ++k;
+  return sec[k].bpb;
+}
+
+int64_t Engine::drumEnd() {
+  if (drumSeqUi_->notes.empty()) return 0;
+  int64_t end = 0;
+  for (auto& n : drumSeqUi_->notes) {
+    const auto* s = pads_[(size_t)n.pad].sample.load();
+    const double len = s ? (double)s->l.size() / std::pow(2.0, pads_[(size_t)n.pad].tune.load() / 12.0) : 0.0;
+    end = std::max(end, (int64_t)std::llround(sampleAtBeat(n.beat) + len));
+  }
+  return end;
+}
+
+size_t Engine::readSamplerTap(float* dst, size_t maxFrames) {
+  const size_t frames = std::min(maxFrames, samplerTap_.readable() / 2);
+  if (frames) samplerTap_.read(dst, frames * 2);
+  return frames;
+}
+
+void Engine::startVoice(int pad, float vel, int offset) {
+  auto& p = pads_[(size_t)pad];
+  const DrumSample* s = p.sample.load(std::memory_order_acquire);
+  if (!s || s->l.empty() || p.mute.load(std::memory_order_relaxed) || vel <= 0.f) return;
+  const int choke = p.choke.load(std::memory_order_relaxed);
+  if (choke > 0)  // the same group stops (quick fade from this note on)
+    for (auto& v : voices_)
+      if (v.s && pads_[(size_t)v.pad].choke.load(std::memory_order_relaxed) == choke && v.fadeAt < 0) v.fadeAt = std::max(offset, v.delay);
+  Voice* slot = nullptr;
+  for (auto& v : voices_) if (!v.s) { slot = &v; break; }
+  if (!slot) { slot = &voices_[0]; for (auto& v : voices_) if (v.age < slot->age) slot = &v; }  // all busy: the oldest goes
+  const float g = vel * vel * dbToLin(p.gainDb.load(std::memory_order_relaxed));  // velocity curve: squared
+  const float pan = std::clamp(p.pan.load(std::memory_order_relaxed), -1.f, 1.f);
+  float gl, gr;
+  if (s->r.empty()) { const float a = (pan + 1.f) * 0.7853981634f; gl = std::cos(a) * 1.41421356f; gr = std::sin(a) * 1.41421356f; }
+  else { gl = std::min(1.f, 1.f - pan); gr = std::min(1.f, 1.f + pan); }
+  *slot = Voice{s, 0.0, std::pow(2.0, std::clamp(p.tune.load(std::memory_order_relaxed), -24.f, 24.f) / 12.0), g * gl, g * gr, pad, offset, -1, 1.f, ++voiceAge_};
+  p.hits.fetch_add(1, std::memory_order_relaxed);
+}
+
+void Engine::processDrums(const SegCtx& c, bool anySolo) {
+  const int n = c.n;
+  float* dl = drumBuf_[0].data(); float* dr = drumBuf_[1].data();
+  std::fill_n(dl, n, 0.f); std::fill_n(dr, n, 0.f);
+  Hit h;
+  while (uiHits_.pop(h)) startVoice(h.pad, h.vel, 0);
+  while (midiHits_.pop(h)) startVoice(h.pad, h.vel, 0);
+  if (c.playing) {  // the notes that start in this segment, on their exact sample
+    const DrumSequence* seq;
+    do { seq = drumSeq_.load(); drumHazard_.store(seq); } while (seq != drumSeq_.load());
+    if (seq && !seq->notes.empty()) {
+      TempoSection sec[kMaxTempoChanges + 1];
+      const int ns = tempoSections(tempo_.load(std::memory_order_acquire), metro_.bpm.load(std::memory_order_relaxed),
+                                   metro_.beatsPerBar.load(std::memory_order_relaxed), sr_, sec);
+      const double b0 = airdaw::beatAtSample(sec, ns, (double)c.pos), b1 = airdaw::beatAtSample(sec, ns, (double)(c.pos + n));
+      auto it = std::lower_bound(seq->notes.begin(), seq->notes.end(), b0, [](const DrumNote& x, double b) { return x.beat < b; });
+      for (; it != seq->notes.end() && it->beat < b1; ++it) {
+        const int off = (int)std::clamp<double>(std::floor(airdaw::sampleAtBeat(sec, ns, it->beat) - (double)c.pos + 0.5), 0.0, (double)(n - 1));
+        startVoice(it->pad, it->vel, off);
+      }
+    }
+  }
+  bool any = false;
+  for (auto& v : voices_) {
+    if (!v.s) continue;
+    any = true;
+    const auto& s = *v.s; const bool st = !s.r.empty();
+    const double len = (double)s.l.size() - 1.0;
+    for (int i = v.delay; i < n; ++i) {
+      if (v.fadeAt >= 0 && i >= v.fadeAt) { v.fade -= 1.f / (0.004f * (float)sr_); if (v.fade <= 0.f) { v.s = nullptr; break; } }
+      if (v.pos >= len) { v.s = nullptr; break; }
+      const size_t k = (size_t)v.pos; const float f = (float)(v.pos - (double)k);
+      const float a = s.l[k] + (s.l[k + 1] - s.l[k]) * f;
+      const float b = st ? s.r[k] + (s.r[k + 1] - s.r[k]) * f : a;
+      dl[i] += a * v.gl * v.fade; dr[i] += b * v.gr * v.fade;
+      v.pos += v.inc;
+    }
+    v.delay = 0; if (v.fadeAt >= 0) v.fadeAt = 0;
+  }
+  Channel& ch = drums_;
+  bool hasFx = false; for (auto* f : ch.insert) hasFx |= (f != nullptr);
+  if (!any && !hasFx) { ch.meter.peakL = ch.meter.peakR = ch.meter.rmsL = ch.meter.rmsR = 0.f; return; }
+  applyGain(dl, dr, n, ch.smoothTrim, dbToLin(ch.trimDb.load(std::memory_order_relaxed)) * (ch.polarity.load(std::memory_order_relaxed) ? -1.f : 1.f));
+  runChain(ch, kMaxTracks + kNumBuses + 1, dl, dr, n);
+  const bool muted = ch.mute.load(std::memory_order_relaxed) || (anySolo && !ch.solo.load(std::memory_order_relaxed));
+  const float target = muted ? 0.f : dbToLin(ch.gainDb.load(std::memory_order_relaxed));
+  const float pan = std::clamp(ch.pan.load(std::memory_order_relaxed), -1.f, 1.f);
+  const float gl = std::min(1.f, 1.f - pan), gr = std::min(1.f, 1.f + pan);
+  float sg = ch.smoothGain; const float step = (target - sg) / (float)n;
+  for (int i = 0; i < n; ++i) { sg += step; dl[i] *= sg * gl; dr[i] *= sg * gr; }
+  ch.smoothGain = target;
+  updateMeter(ch.meter, dl, dr, n);
+  const int rt = ch.route.load(std::memory_order_relaxed);
+  float* ol; float* orr;
+  if (rt >= 1 && rt <= kNumBuses) { ol = busBuf_[rt - 1][0].data(); orr = busBuf_[rt - 1][1].data(); }
+  else { ol = masterBuf_[0].data(); orr = masterBuf_[1].data(); }
+  for (int i = 0; i < n; ++i) { ol[i] += dl[i]; orr[i] += dr[i]; }
+}
+
 void Engine::setWorkerThreads(int n) {
   if (n < 0) { unsigned hc = std::thread::hardware_concurrency(); n = hc > 1 ? (int)std::min(7u, hc - 1) : 0; }
   pool_.start(n, workerInit);
@@ -662,6 +879,22 @@ void Engine::process(const float* const* in, int nIn, float* const* out, int nOu
     std::fill_n(masterBuf_[0].data(), n, 0.f);
     std::fill_n(masterBuf_[1].data(), n, 0.f);
     for (auto& t : tracks_) c.anySolo |= t.solo.load(std::memory_order_relaxed);
+    c.anySolo |= drums_.solo.load(std::memory_order_relaxed);
+    {  // pad sampling: the chosen inputs, as they come in
+      const int sl = samplerL_.load(std::memory_order_relaxed);
+      if (sl >= 0 && sl < nIn) {
+        const int sr2 = samplerR_.load(std::memory_order_relaxed);
+        const float* a = in[sl] + done; const float* b = (sr2 >= 0 && sr2 < nIn) ? in[sr2] + done : a;
+        if (samplerTap_.freeSpace() >= (size_t)n * 2) {
+          float tmp[512];
+          for (int i = 0; i < n; i += 256) {
+            const int m = std::min(256, n - i);
+            for (int k = 0; k < m; ++k) { tmp[2 * k] = a[i + k]; tmp[2 * k + 1] = b[i + k]; }
+            samplerTap_.write(tmp, (size_t)m * 2);
+          }
+        }
+      }
+    }
 
     // Phase 1: tracks in parallel (each touches only its own state and buffers).
     int busy = 0;
@@ -685,6 +918,8 @@ void Engine::process(const float* const* in, int nIn, float* const* out, int nOu
       const float* wl = trackBuf_[ti][0].data(); const float* wr = trackBuf_[ti][1].data();
       for (int i = 0; i < n; ++i) { dl[i] += wl[i]; dr[i] += wr[i]; }
     }
+
+    processDrums(c, c.anySolo);
 
     // Phase 2: buses in parallel, then summed into master in bus order.
     bool anyBusSolo = false;

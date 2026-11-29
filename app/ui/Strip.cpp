@@ -62,6 +62,7 @@ Strip::Strip(AppCtx& ctx, int id) : ctx_(ctx), id_(id) {
     juce::PopupMenu m;
     m.addItem(1, juce::String(juce::CharPointer_UTF8("Rename\xe2\x80\xa6")));
     m.addItem(2, "Show inserts");
+    if (isDrums(id_)) m.addItem(5, "Open the drum machine");
     if (id_ < airdaw::kMaxTracks) {
       m.addItem(4, "Duplicate track");
       m.addSeparator(); m.addItem(3, juce::String(juce::CharPointer_UTF8("Remove track\xe2\x80\xa6")));
@@ -72,6 +73,7 @@ Strip::Strip(AppCtx& ctx, int id) : ctx_(ctx), id_(id) {
       else if (r == 2) sp->ctx_.showInserts(sp->id_, -1);
       else if (r == 3 && sp->ctx_.removeTrack) sp->ctx_.removeTrack(sp->id_);
       else if (r == 4 && sp->ctx_.duplicateTrack) sp->ctx_.duplicateTrack(sp->id_);
+      else if (r == 5 && sp->ctx_.showDrums) sp->ctx_.showDrums();
     });
   };
   plate_.onDragOut = [this] {
@@ -85,7 +87,15 @@ Strip::Strip(AppCtx& ctx, int id) : ctx_(ctx), id_(id) {
   t_.getProperties().set("kind", "t"); r_.getProperties().set("kind", "r"); mon_.getProperties().set("kind", "mon");
   for (juce::Button* b : {(juce::Button*)&m_, (juce::Button*)&s_, (juce::Button*)&mon_, (juce::Button*)&t_, (juce::Button*)&r_})
     b->getProperties().set("sw", true);  // bat-handle toggles when Display > Hardware > Buttons is Toggles
-  if (isBus(id)) {
+  if (isDrums(id)) {  // the drum machine: its window instead of the input, R arms recording pad hits as notes
+    plate_.setRenamable(true);
+    chn_.setButtonText("Drum machine"); chn_.setTooltip("Open the drum machine: pads, kits, sampling and the piano roll");
+    chn_.onClick = [this] { if (ctx_.showDrums) ctx_.showDrums(); };
+    in_.setVisible(false); t_.setVisible(false); mon_.setVisible(false);
+    route_.onClick = [this] { chooseRoute(); };
+    r_.setTooltip("Arm: pads you play while recording become notes in the piano roll");
+    r_.onClick = [this] { if (auto* e = ctx_.engine()) e->drums().armed = !e->drums().armed.load(); };
+  } else if (isBus(id)) {
     chn_.setButtonText("Bus"); chn_.setEnabled(false); in_.setVisible(false);
     route_.setButtonText(juce::String(juce::CharPointer_UTF8("\xe2\x86\x92 Master"))); route_.setEnabled(false);
     t_.setVisible(false); r_.setVisible(false); mon_.setVisible(false);
@@ -183,13 +193,14 @@ void Strip::chooseInput() {
 
 void Strip::chooseRoute() {
   auto* e = ctx_.engine(); if (!e) return;
-  const int cur = e->track(id_).route.load();
+  auto* chp = channelOf(*e, id_); if (!chp) return;
+  const int cur = chp->route.load();
   juce::PopupMenu m;
   m.addSectionHeader("Output");
   m.addItem(1, "Master", true, cur == 0);
   for (int b = 1; b <= airdaw::kNumBuses; ++b) m.addItem(1 + b, "Bus " + juce::String(b), true, cur == b);
   m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&route_), [this](int r) {
-    if (r > 0) if (auto* e2 = ctx_.engine()) e2->track(id_).route = r - 1;
+    if (r > 0) if (auto* e2 = ctx_.engine()) if (auto* c2 = channelOf(*e2, id_)) c2->route = r - 1;
   });
 }
 
@@ -228,6 +239,11 @@ void Strip::sync() {
     mon_.setToggleState(c.monitor.load(), juce::dontSendNotification);
     t_.setColour(juce::TextButton::textColourOffId, e->numTakes(id_) > 0 ? T().am() : Theme::tx());  // amber: has takes
     t_.setToggleState(ctx_.viewTrack == id_, juce::dontSendNotification);
+  } else if (isDrums(id_)) {
+    chn_.setToggleState(ctx_.drumsOpen && ctx_.drumsOpen(), juce::dontSendNotification);  // lit while its window is open
+    const int rt = c.route.load();
+    route_.setButtonText(juce::String(juce::CharPointer_UTF8("\xe2\x86\x92 ")) + (rt == 0 ? "Master" : "Bus " + juce::String(rt)));
+    r_.setToggleState(c.armed.load(), juce::dontSendNotification);
   }
   m_.setToggleState(c.mute.load(), juce::dontSendNotification);
   pol_.setToggleState(c.polarity.load(), juce::dontSendNotification);
@@ -240,7 +256,7 @@ void Strip::sync() {
 }
 
 void Strip::paint(juce::Graphics& g) {
-  T().drawBrush(g, getLocalBounds().toFloat(), isBus(id_));
+  T().drawBrush(g, getLocalBounds().toFloat(), isBus(id_) || isDrums(id_));
   g.setColour(juce::Colours::black); g.fillRect(getWidth() - 1, 0, 1, getHeight());
   g.setColour(juce::Colour(0x14ffffff)); g.fillRect(getWidth() - 2, 0, 1, getHeight());
 }
@@ -249,7 +265,7 @@ bool Strip::isInterestedInDragSource(const SourceDetails& d) {
   const auto s = d.description.toString();
   if (!s.startsWith("strip:")) return false;
   const int from = s.fromFirstOccurrenceOf("strip:", false, false).getIntValue();
-  return from != id_ && isBus(from) == isBus(id_);
+  return from != id_ && isBus(from) == isBus(id_) && !isDrums(from) && !isDrums(id_);
 }
 
 void Strip::itemDropped(const SourceDetails& d) {
@@ -272,13 +288,13 @@ void Strip::resized() {
   auto take = [&](int h) { auto x = r.removeFromTop(h); r.removeFromTop(gap); return x; };
   plate_.setBounds(take(24));
   auto row = take(26);
-  if (isBus(id_)) chn_.setBounds(row); else { chn_.setBounds(row.removeFromLeft(row.getWidth() / 2 + 6).reduced(1, 0)); in_.setBounds(row.reduced(1, 0)); }
+  if (isBus(id_) || isDrums(id_)) chn_.setBounds(row); else { chn_.setBounds(row.removeFromLeft(row.getWidth() / 2 + 6).reduced(1, 0)); in_.setBounds(row.reduced(1, 0)); }
   gain_.setBounds(take(40));
   ins_.setBounds(take(22));
   route_.setBounds(take(26));
   pan_.setBounds(take(20).expanded(0, PanSlider::kGlowPad));  // room for the thumb's glow (drawn over the rows around it)
   row = take(T().buttons == "toggle" ? 38 : 26);  // toggles: a printed label above each switch
-  const int nb = isBus(id_) ? 2 : 5, bw = row.getWidth() / nb;
+  const int nb = isBus(id_) ? 2 : isDrums(id_) ? 3 : 5, bw = row.getWidth() / nb;
   for (juce::Button* b : {(juce::Button*)&m_, (juce::Button*)&s_, (juce::Button*)&mon_, (juce::Button*)&t_, (juce::Button*)&r_})
     if (b->isVisible()) b->setBounds(row.removeFromLeft(bw).reduced(1, 0));
   fader_.setBounds(r);

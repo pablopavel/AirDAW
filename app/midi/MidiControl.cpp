@@ -38,6 +38,7 @@ MidiControl::MidiControl(juce::AudioDeviceManager& dm, juce::PropertiesFile& pro
   const juce::var saved = juce::JSON::parse(props_.getValue("midi.map"));  // keep it alive while reading
   if (auto* a = saved.getArray())
     for (auto& v : *a) { MidiMapping m; if (MidiMapping::fromVar(v, m) && !isProjectTarget(m.target)) maps_.push_back(m); }
+  refreshNoteMask();
   if (!open_) return;
   enableNewDevices();
   dm_.addMidiInputDeviceCallback({}, this);  // every enabled input
@@ -65,10 +66,27 @@ void MidiControl::enableNewDevices() {
 
 void MidiControl::timerCallback() { enableNewDevices(); }
 
+void MidiControl::refreshNoteMask() {
+  std::array<bool, 128> on{};
+  for (auto& mp : maps_) if (mp.src == MidiMapping::Note && mp.num >= 0 && mp.num < 128) on[(size_t)mp.num] = true;
+  for (size_t i = 0; i < 128; ++i) noteMapped_[i].store(on[i]);
+}
+
 void MidiControl::handleIncomingMidiMessage(juce::MidiInput* src, const juce::MidiMessage& m) {
   if (!(m.isController() || m.isNoteOnOrOff() || m.isPitchWheel())) return;
   {
     std::lock_guard<std::mutex> lk(mx_);
+    if (m.isNoteOn() && m.getVelocity() > 0 && !noteMapped_[(size_t)(m.getNoteNumber() & 127)].load()) {
+      // drum pads play from here, without waiting for the message thread
+      int pad = -1; juce::int64 pos = 0;
+      if (auto* e = host_.engine ? host_.engine() : nullptr) {
+        const float vel = (float)m.getVelocity() / 127.f;
+        for (int i = 0; i < airdaw::kDrumPads; ++i)
+          if (e->pad(i).midiNote.load() == m.getNoteNumber()) { e->hitPadMidi(i, vel); if (pad < 0) pad = i; }
+        pos = e->transport().pos.load();
+      }
+      if (drumEvents_.size() < 1024) drumEvents_.push_back({m.getNoteNumber(), (float)m.getVelocity() / 127.f, pad, pos});
+    }
     if (queue_.size() > 1024) queue_.pop_front();
     queue_.emplace_back(src ? src->getName() : juce::String(), m);
   }
@@ -77,7 +95,9 @@ void MidiControl::handleIncomingMidiMessage(juce::MidiInput* src, const juce::Mi
 
 void MidiControl::handleAsyncUpdate() {
   std::deque<std::pair<juce::String, juce::MidiMessage>> q;
-  { std::lock_guard<std::mutex> lk(mx_); q.swap(queue_); }
+  std::vector<DrumEvent> d;
+  { std::lock_guard<std::mutex> lk(mx_); q.swap(queue_); d.swap(drumEvents_); }
+  if (host_.drumNote) for (auto& x : d) host_.drumNote(x.note, x.vel, x.pad, x.pos);
   for (auto& [dev, m] : q) handle(dev, m);
 }
 
@@ -120,6 +140,7 @@ void MidiControl::learn(const juce::String& device, MidiMapping::Src src, int ch
   maps_.erase(std::remove_if(maps_.begin(), maps_.end(), [&](const MidiMapping& x) {
     return x.target == m.target || (x.src == src && x.ch == ch && x.num == num && x.device == device); }), maps_.end());
   maps_.push_back(m);
+  refreshNoteMask();
   if (isProjectTarget(m.target)) saveProject(); else saveApp();
   if (host_.note) host_.note(juce::String(juce::CharPointer_UTF8("MIDI: ")) + m.sourceText() + juce::String(juce::CharPointer_UTF8(" \xe2\x86\x92 ")) + describe(m.target));
   armed_.clear();
@@ -234,6 +255,7 @@ const MidiMapping* MidiControl::mappingFor(const juce::String& target) const {
 void MidiControl::removeMapping(const juce::String& target) {
   const bool proj = isProjectTarget(target);
   maps_.erase(std::remove_if(maps_.begin(), maps_.end(), [&](const MidiMapping& x) { return x.target == target; }), maps_.end());
+  refreshNoteMask();
   if (proj) saveProject(); else saveApp();
   changed();
 }
@@ -249,6 +271,7 @@ void MidiControl::loadProjectMappings() {
   const juce::var data = host_.projectData ? host_.projectData() : juce::var();  // keep it alive while reading
   if (auto* a = data["midi"].getArray())
       for (auto& v : *a) { MidiMapping m; if (MidiMapping::fromVar(v, m) && isProjectTarget(m.target)) maps_.push_back(m); }
+  refreshNoteMask();
   changed();
 }
 
