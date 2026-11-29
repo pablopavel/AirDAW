@@ -3,6 +3,8 @@
 #include <memory>
 #include "AudioBridge.h"
 #include "CloudBackup.h"
+#include "Export.h"
+#include "ui/ExportDialog.h"
 #include "PluginWindow.h"
 #include "ui/AirLookAndFeel.h"
 #include "ui/AppCtx.h"
@@ -34,6 +36,7 @@ class MainComponent : public juce::Component, public juce::DragAndDropContainer,
 
   // Test hook: set up a named UI state, save a PNG of the window, quit. Not used in normal runs.
   void takeSnapshot(const juce::File& png, const juce::String& scenario);
+  void snapshotWhenDone(const juce::File& png, const juce::String& scenario, int waited);
 
  private:
   // --- app logic (projects, recording, devices) ---
@@ -91,8 +94,11 @@ class MainComponent : public juce::Component, public juce::DragAndDropContainer,
   void applyTheme();
   void note(const juce::String& s, bool warn = false);
   void runScenario(const juce::String& name);
-  void exportMix();  // options + file dialog, then startExport
-  void startExport(const juce::File& out, bool loopRange, int bits);
+  void exportMix();  // the Export window, then chooseExportTarget, then startExport
+  void chooseExportTarget(const exporter::Settings& s);
+  void startExport(const exporter::Settings& s, const juce::File& mixFile, const juce::File& stemDir);
+  std::unique_ptr<ui::ExportWindow> exportWin_;
+  std::unique_ptr<exporter::Job> exportJob_;
   juce::File sessionFolder() const;
   juce::String sessionName() const;
   static juce::File projectsRoot();   // Documents/AirDAW

@@ -30,7 +30,10 @@ Runs on Windows 11 with ASIO (tested with a Black Lion Revolution 2x2 at 96 kHz 
   armed tracks. Takes bar: keep / delete unkept, and **comping** (pick a take per loop region, adjustable crossfades,
   outside the regions the track's take or silence; double-click a take to bring back its loop region).
 - **Projects:** JSON `.airdaw` sessions, one folder per project (audio, autosave), timed auto-save with recovery, Save As, cloud backup (each save and auto-save copied into a synced folder such as Google Drive's My Drive, set in Audio settings)
-  moves takes into the project, double-click a project file to open it. Mix export (WAV 24/32-bit, song or loop range).
+  moves takes into the project, double-click a project file to open it. Export (Ctrl+E): the mix and / or track or bus stems, to WAV (16-bit dithered / 24 / 32 float), FLAC, MP3,
+  AAC (.m4a, both through Windows' own encoders) or Ogg Vorbis, at any sample rate (windowed-sinc conversion), peak or
+  loudness normalising (-14 / -16 / -23 LUFS, never above -1 dBTP), a chosen tail; the range is set on a small
+  waveform with start / end handles you can listen to.
   Undo / redo (Ctrl+Z, Ctrl+Y) for mixer, insert, track, take, tempo and loop edits.
 - **Mixing UI:** the approved mockup ported to JUCE: deck, song overview, mixer strips (add, remove and drag to reorder,
   one Inserts button each), insert panel as cards or, as a Display option, a 500-series rack (faceplate finish by plugin category), with every plugin

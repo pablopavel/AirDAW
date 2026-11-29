@@ -188,6 +188,7 @@ MainComponent::~MainComponent() {
   devices_.removeChangeListener(this);
   pluginWindow_.reset();
   pluginInfo_.reset();
+  exportWin_.reset(); exportJob_.reset();  // an export in progress stops; its window goes
   settings_.reset();
   dock_.setPlugin(nullptr);
   devices_.removeAudioCallback(&bridge_);
@@ -762,73 +763,55 @@ void MainComponent::collectTakes() {
   for (auto& err : e->pollRecordingErrors()) note("RECORDING FAILED: " + juce::String::fromUTF8(err.c_str()) + " - the take was not saved", true);
 }
 
-// ---------------------------------------------------------------- mix export
-// Renders on its own engine (a copy of the current state, unsaved changes included) on a background
-// thread, so the live engine and the audio device are untouched. Deletes itself when finished.
-class ExportJob : public juce::ThreadWithProgressWindow {
- public:
-  ExportJob(std::unique_ptr<airdaw::Engine> e, juce::File out, airdaw::RenderOptions o, bool reveal, std::function<void(const juce::String&, bool)> report)
-      : ThreadWithProgressWindow("Exporting mix", true, true, 10000, "Cancel"), e_(std::move(e)), out_(std::move(out)), o_(o), reveal_(reveal),
-        report_(std::move(report)) {
-    setStatusMessage("Rendering " + out_.getFileName() + juce::String(juce::CharPointer_UTF8("\xe2\x80\xa6")));
-  }
-  void run() override {
-    r_ = airdaw::renderMix(*e_, out_.getFullPathName().toStdString(), o_, [this](double f) { setProgress(f); return !threadShouldExit(); });
-  }
-  void threadComplete(bool cancelled) override {
-    e_.reset();  // hosted plugins are released on the message thread
-    if (r_.ok) {
-      const float pk = r_.peak > 0.f ? 20.f * std::log10(r_.peak) : -200.f;
-      report_("Exported " + out_.getFileName() + "  (" + juce::String((double)r_.frames / o_.sampleRate, 1) + " s, peak " + juce::String(pk, 1) + " dBFS" +
-                  (pk > -0.1f ? ", CLIPPING: lower the master" : "") + ")", pk > -0.1f);
-      if (reveal_) out_.revealToUser();
-    } else report_(cancelled || r_.error == "cancelled" ? juce::String("Export cancelled") : "EXPORT FAILED: " + juce::String(r_.error), !cancelled);
-    delete this;
-  }
- private:
-  std::unique_ptr<airdaw::Engine> e_;
-  juce::File out_;
-  airdaw::RenderOptions o_;
-  airdaw::RenderResult r_;
-  bool reveal_ = true;
-  std::function<void(const juce::String&, bool)> report_;
-};
-
-static juce::String mmssText(double s) { return juce::String::formatted("%02d:%02d", (int)s / 60, (int)s % 60); }
-
+// ---------------------------------------------------------------- export
+// The Export window (range, what, how), then a file / folder, then exporter::Job renders on a copy of the session
+// (unsaved changes included) on a background thread; the live engine and the audio device are untouched.
 void MainComponent::exportMix() {
   auto* e = bridge_.engine(); if (!e) return;
   if (e->transport().recording.load()) { note("Stop recording before exporting", true); return; }
-  const double sr = e->sampleRate();
+  if (exportJob_) { note("An export is still running", true); return; }
   const auto end = airdaw::songEnd(*e);
   if (end <= 0) { note("Nothing to export yet: no track has a take playing", true); return; }
-  const auto li = e->transport().loopIn.load(), lo = e->transport().loopOut.load();
   bool solo = false, muted = false;
   for (int t = 0; t < airdaw::kMaxTracks; ++t) { solo |= e->track(t).solo.load(); muted |= e->track(t).mute.load() && e->track(t).take.load() != nullptr; }
-  juce::String msg = "Render the mix of all playing takes to a stereo WAV file. The export is what you hear: faders, inserts, mutes and solos apply.";
-  if (solo) msg << "\n\nNOTE: a track is soloed, so only soloed tracks will be in the export.";
-  else if (muted) msg << "\n\nNote: some tracks with takes are muted and will be silent in the export.";
-  auto* w = new juce::AlertWindow("Export mix", msg, juce::MessageBoxIconType::NoIcon);
-  juce::StringArray ranges{"Whole song (" + mmssText((double)end / sr) + " + 2 s tail)"};
-  if (lo > li) ranges.add("Loop region (" + mmssText((double)li / sr) + juce::String(juce::CharPointer_UTF8("\xe2\x80\x93")) + mmssText((double)lo / sr) + ")");
-  w->addComboBox("range", ranges, "Range");
-  w->addComboBox("format", {"WAV 24-bit (for mastering and sharing)", "WAV 32-bit float (lossless, larger)"}, "Format");
-  w->addButton("Export...", 1, juce::KeyPress(juce::KeyPress::returnKey));
-  w->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-  w->enterModalState(true, juce::ModalCallbackFunction::create([this, w](int r) {
-    if (r != 1) return;
-    const bool loop = w->getComboBoxComponent("range")->getSelectedItemIndex() == 1;
-    const int bits = w->getComboBoxComponent("format")->getSelectedItemIndex() == 1 ? 32 : 24;
-    auto dir = (sessionFile_ == juce::File() ? projectsRoot().getChildFile("Exports") : sessionFolder().getChildFile("exports"));
-    dir.createDirectory();
-    chooser_ = std::make_shared<juce::FileChooser>("Export mix as", dir.getChildFile(sessionName() + (loop ? " loop" : " mix") + ".wav"), "*.wav");
-    chooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
-        [this, loop, bits](const juce::FileChooser& c) { auto f = c.getResult(); if (f != juce::File()) startExport(f.withFileExtension("wav"), loop, bits); });
-  }), true);
+  juce::String warn;
+  if (solo) warn = "NOTE: a track is soloed, so only soloed tracks are exported.";
+  else if (muted) warn = "Note: some tracks with takes are muted and are left out.";
+  exporter::Settings s; s.load(*props_);
+  s.start = 0; s.end = end;
+  exportWin_ = std::make_unique<ui::ExportWindow>(ctx_, s, end, warn);
+  auto& c = exportWin_->content();
+  c.onCancel = [this] { juce::MessageManager::callAsync([this] { exportWin_.reset(); }); };
+  c.onExport = [this](const exporter::Settings& st) {
+    if (!snapshotMode_) { st.save(*props_); props_->saveIfNeeded(); }
+    juce::MessageManager::callAsync([this] { exportWin_.reset(); });
+    chooseExportTarget(st);
+  };
 }
 
-void MainComponent::startExport(const juce::File& out, bool loopRange, int bits) {
+void MainComponent::chooseExportTarget(const exporter::Settings& s) {
+  auto dir = (sessionFile_ == juce::File() ? projectsRoot().getChildFile("Exports") : sessionFolder().getChildFile("exports"));
+  dir.createDirectory();
+  const auto ext = exporter::extension(s.format);
+  const bool part = s.start > 0 || s.end < airdaw::songEnd(*bridge_.engine());
+  if (!s.stems()) {
+    chooser_ = std::make_shared<juce::FileChooser>("Export the mix as", dir.getChildFile(sessionName() + (part ? " part" : " mix") + ext), "*" + ext);
+    chooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+        [this, s, ext](const juce::FileChooser& c) { auto f = c.getResult(); if (f != juce::File()) startExport(s, f.withFileExtension(ext), {}); });
+    return;
+  }
+  chooser_ = std::make_shared<juce::FileChooser>("Export stems: name of the folder to make", dir.getChildFile(sessionName() + " stems"), "*");
+  chooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+      [this, s, ext](const juce::FileChooser& c) {
+        auto d = c.getResult(); if (d == juce::File()) return;
+        if (d.existsAsFile() || (d.isDirectory() && d.getNumberOfChildFiles(juce::File::findFilesAndDirectories) > 0)) d = d.getNonexistentSibling(false);
+        startExport(s, d.getChildFile(sessionName() + " mix" + ext), d);
+      });
+}
+
+void MainComponent::startExport(const exporter::Settings& s, const juce::File& mixFile, const juce::File& stemDir) {
   auto* e = bridge_.engine(); if (!e) return;
+  if (exportJob_) { note("An export is still running", true); return; }
   // Copy the current state (unsaved changes too) into a fresh engine.
   auto tmp = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw_export.airdaw");
   if (!airdaw::saveSession(*e, tmp.getFullPathName().toStdString()).ok) { note("EXPORT FAILED: cannot snapshot the session", true); return; }
@@ -838,14 +821,14 @@ void MainComponent::startExport(const juce::File& out, bool loopRange, int bits)
   tmp.deleteFile();
   if (!lr.ok) { note("EXPORT FAILED: " + juce::String(lr.error), true); return; }
   copy->setWorkerThreads(-1);
-  airdaw::RenderOptions o;
-  o.bits = bits;
-  if (loopRange) { o.start = e->transport().loopIn.load(); o.end = e->transport().loopOut.load(); o.tailSeconds = 0.0; }
-  else { o.start = 0; o.end = airdaw::songEnd(*copy); o.tailSeconds = 2.0; }
-  o.sampleRate = e->sampleRate();
   juce::Component::SafePointer<MainComponent> sp(this);
-  auto* job = new ExportJob(std::move(copy), out, o, !snapshotMode_, [sp](const juce::String& msg, bool warn) { if (sp) sp->note(msg, warn); });
-  job->launchThread();
+  exportJob_ = std::make_unique<exporter::Job>(std::move(copy), s, mixFile, stemDir, [sp](const juce::String& msg, bool warn, juce::File reveal) {
+    if (!sp) return;
+    sp->note(msg, warn);
+    if (reveal.exists() && !sp->snapshotMode_) reveal.revealToUser();
+    juce::MessageManager::callAsync([sp] { if (sp) sp->exportJob_.reset(); });
+  });
+  exportJob_->start();
 }
 
 // ---------------------------------------------------------------- plugins
@@ -1290,7 +1273,31 @@ void MainComponent::runScenario(const juce::String& nameIn) {
   if (name == "export") {  // end-to-end export of the "takes" scenario (no dialogs)
     runScenario("takes");
     e->track(2).solo = false;  // the base scenario solos OH L, which would (correctly) silence the Kick takes
-    startExport(juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw_snap_export.wav"), false, 24);
+    exporter::Settings s; s.start = 0; s.end = airdaw::songEnd(*e); s.bits = 24;
+    startExport(s, juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw_snap_export.wav"), {});
+  }
+  if (name == "export-all") {  // test hook: AIRDAW_EXPORT="what,format,bits,kbps,rate,norm,stemsMaster" into %TEMP%/airdaw_snap_stems
+    runScenario("takes");
+    e->track(2).solo = false;
+    // Kick on Bus 1 with Snare (the same take), Bass DI straight to the master; a plugin on the master
+    const auto* k = e->track(0).take.load();
+    e->setActiveTake(1, e->addTake(1, k->path, k->start));
+    e->setActiveTake(4, e->addTake(4, k->path, k->start + (juce::int64)(e->sampleRate() * 0.25)));
+    e->track(0).route = 1; e->track(1).route = 1; e->track(1).gainDb = -6.f; e->track(4).gainDb = -3.f;
+    e->setInsert(200, 0, "ToTape8");
+    auto v = juce::StringArray::fromTokens(juce::SystemStats::getEnvironmentVariable("AIRDAW_EXPORT", "3,2,16,320,44100,3,0"), ",", "");
+    exporter::Settings s; s.start = 0; s.end = airdaw::songEnd(*e);
+    s.what = v[0].getIntValue(); s.format = v[1].getIntValue(); s.bits = v[2].getIntValue(); s.kbps = v[3].getIntValue();
+    s.rate = v[4].getIntValue(); s.norm = v[5].getIntValue(); s.stemsMaster = v[6].getIntValue() != 0;
+    const auto d = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw_snap_stems");
+    d.deleteRecursively();
+    startExport(s, (s.stems() ? d : d.getParentDirectory()).getChildFile("airdaw_snap_mix" + exporter::extension(s.format)), d);
+  }
+  if (name == "exportdlg") {  // the Export window: mix + track stems, MP3, -14 LUFS (in-memory settings only)
+    runScenario("takes");
+    e->track(2).solo = false;
+    props_->setValue("export.what", 3); props_->setValue("export.format", 2); props_->setValue("export.norm", 3);
+    exportMix();
   }
   if (name == "favs") {  // ToTape8 as a favourite (in-memory only: snapshot mode never saves settings)
     props_->setValue("favoritePlugins", "Console7Channel;ToTape8");
@@ -1496,19 +1503,28 @@ void MainComponent::runScenario(const juce::String& nameIn) {
 void MainComponent::takeSnapshot(const juce::File& png, const juce::String& scenario) {
   juce::Timer::callAfterDelay(1500, [this, png, scenario] {
     runScenario(scenario);
-    juce::Timer::callAfterDelay(scenario == "export" || scenario == "plugins-install" || scenario == "plugins-check" ? 12000 : 1500, [this, png, scenario] {  // an export needs time to finish
-      juce::Component* top = getTopLevelComponent();
-      if (pluginInfo_ && pluginInfo_->isVisible()) top = pluginInfo_.get();  // "info" scenario: picture the About window
-      if (midiWindow_ && midiWindow_->isVisible()) top = midiWindow_.get();
-      if (settings_ && settings_->isVisible()) top = settings_.get();  // "settings" scenario: the Audio window
-      if (scenario == "picker")  // the newest desktop window: the open menu
-        if (auto* m = juce::Desktop::getInstance().getComponent(juce::Desktop::getInstance().getNumComponents() - 1); m && m != top) top = m;  // "midimap" scenario: the mappings window
-      auto img = top->createComponentSnapshot(top->getLocalBounds(), true, 1.f);
-      png.deleteFile();
-      juce::FileOutputStream out(png);
-      juce::PNGImageFormat().writeImageToStream(img, out);
-      out.flush();
-      juce::JUCEApplication::getInstance()->systemRequestedQuit();
-    });
+    juce::Timer::callAfterDelay(scenario == "plugins-install" || scenario == "plugins-check" ? 12000 : 1500,
+                                [this, png, scenario] { snapshotWhenDone(png, scenario, 0); });
   });
+}
+
+// An export in progress: wait for it (up to 5 minutes), then take the picture.
+void MainComponent::snapshotWhenDone(const juce::File& png, const juce::String& scenario, int waited) {
+  if (exportJob_ && waited < 600) {
+    juce::Timer::callAfterDelay(500, [this, png, scenario, waited] { snapshotWhenDone(png, scenario, waited + 1); });
+    return;
+  }
+  juce::Component* top = getTopLevelComponent();
+  if (pluginInfo_ && pluginInfo_->isVisible()) top = pluginInfo_.get();  // "info" scenario: picture the About window
+  if (midiWindow_ && midiWindow_->isVisible()) top = midiWindow_.get();
+  if (settings_ && settings_->isVisible()) top = settings_.get();  // "settings" scenario: the Audio window
+  if (exportWin_ && exportWin_->isVisible()) top = exportWin_.get();  // "exportdlg": the Export window
+  if (scenario == "picker")  // the newest desktop window: the open menu
+    if (auto* m = juce::Desktop::getInstance().getComponent(juce::Desktop::getInstance().getNumComponents() - 1); m && m != top) top = m;  // "midimap" scenario: the mappings window
+  auto img = top->createComponentSnapshot(top->getLocalBounds(), true, 1.f);
+  png.deleteFile();
+  juce::FileOutputStream out(png);
+  juce::PNGImageFormat().writeImageToStream(img, out);
+  out.flush();
+  juce::JUCEApplication::getInstance()->systemRequestedQuit();
 }

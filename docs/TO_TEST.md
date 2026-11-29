@@ -26,6 +26,15 @@ newer (the workflow checks every Monday).
 - [ ] If the interface drops out (USB), AirDAW reconnects by itself; if the driver is stuck, the footer says so and the window stays responsive.
 - [ ] Switching the audio driver / sample rate with the Hit Record Meter loaded no longer crashes.
 
+## Export (Ctrl+E)
+- [ ] Export window: drag the start / end handles (Shift: fine), type a time, the < > buttons; letting go of a handle plays from the start / plays the last 3 s and stops at the end. Click the waveform to listen from there. Whole song / Loop region set the range.
+- [ ] Listening in the window switches the loop off and puts it back after; closing the window stops playback.
+- [ ] The mix as WAV 16-bit (dithered), 24-bit, 32-bit float; FLAC; MP3; AAC (.m4a); Ogg: each opens and plays in another player, the length matches the range plus the tail.
+- [ ] Sample rate: a 44.1 kHz export from a 96 kHz project sounds the same (no dullness, no harshness); MP3 / AAC from 96 kHz come out at 48 kHz.
+- [ ] Normalise -14 LUFS: the file measures -14 LUFS in another meter; a loud mix stops at -1 dBTP and the note says so.
+- [ ] Track stems / bus stems (with and without the mix): one numbered file per playing track or bus in the stems folder; together they sound like the mix; "Master inserts on stems" off leaves the master's plugins out.
+- [ ] Cancel during an export removes its files; an export with a soloed track only has the soloed ones.
+
 ## Chain presets
 - [ ] Insert panel → Chain presets → Save this chain as a preset: a track's plugins (with their settings, bypass, parallel and chain mix) are saved under a name.
 - [ ] Chain presets → load it onto another track or bus: its old plugins are replaced, the chain sounds the same, and Ctrl+Z undoes it.

@@ -19,6 +19,7 @@
 #include "airdaw/session.h"
 #include "airdaw/render.h"
 #include "airdaw/analysis.h"
+#include "airdaw/resample.h"
 #include "airdaw/work_pool.h"
 #include <filesystem>
 #include <fstream>
@@ -751,6 +752,33 @@ static void testUndoState() {
 }
 
 // A mono track fed by two inputs ("In 1+2"): their average; the flag off, the first input only.
+// Export sample-rate conversion: a 1 kHz tone keeps its level and pitch, a 30 kHz tone (above the new Nyquist) is
+// removed instead of folding back, lengths follow the duration, and fed in odd blocks it matches one block.
+static void testResampler() {
+  auto tone = [](double hz, double sr, int n) { std::vector<float> v((size_t)n * 2);
+    for (int i = 0; i < n; ++i) v[(size_t)(2 * i)] = v[(size_t)(2 * i + 1)] = (float)(0.5 * std::sin(2.0 * 3.14159265358979 * hz * i / sr)); return v; };
+  auto run = [](const std::vector<float>& in, double a, double b, size_t block) {
+    airdaw::Resampler r(a, b, 2); std::vector<float> out;
+    for (size_t i = 0; i < in.size() / 2; i += block) r.process(in.data() + 2 * i, std::min(block, in.size() / 2 - i), out);
+    r.finish(out); return out; };
+  const int n = 96000;
+  auto lo = run(tone(1000.0, 96000.0, n), 96000.0, 44100.0, 4096);
+  CHECK(lo.size() == 2 * 44100, "resample: 1 s at 96 kHz gives 1 s at 44.1 kHz (%zu frames)", lo.size() / 2);
+  double pk = 0, cross = 0;  // level and zero crossings in the middle (away from the edges)
+  for (size_t i = 4410; i < 39690; ++i) { pk = std::max(pk, (double)std::fabs(lo[2 * i])); if ((lo[2 * i] < 0) != (lo[2 * i + 2] < 0)) ++cross; }
+  CHECK(std::fabs(pk - 0.5) < 0.005, "resample: 1 kHz level kept (peak %.4f)", pk);
+  CHECK(std::fabs(cross / 0.8 - 2000.0) < 4.0, "resample: 1 kHz pitch kept (%.0f crossings/s)", cross / 0.8);
+  auto hi = run(tone(30000.0, 96000.0, n), 96000.0, 44100.0, 1000);
+  double e = 0; for (size_t i = 4410; i < 39690; ++i) e = std::max(e, (double)std::fabs(hi[2 * i]));
+  CHECK(20.0 * std::log10(e / 0.5 + 1e-12) < -80.0, "resample: 30 kHz removed, no aliasing (%.1f dB)", 20.0 * std::log10(e / 0.5 + 1e-12));
+  auto one = run(tone(1000.0, 96000.0, n), 96000.0, 44100.0, (size_t)n), odd = run(tone(1000.0, 96000.0, n), 96000.0, 44100.0, 777);
+  CHECK(one == odd, "resample: block size does not change the result");
+  auto up = run(tone(1000.0, 44100.0, 44100), 44100.0, 48000.0, 512);
+  pk = 0; for (size_t i = 4800; i < 43200; ++i) pk = std::max(pk, (double)std::fabs(up[2 * i]));
+  CHECK(up.size() == 2 * 48000 && std::fabs(pk - 0.5) < 0.005, "resample: 44.1 to 48 kHz (peak %.4f)", pk);
+  std::printf("resampler: 96 kHz to 44.1 kHz keeps 1 kHz, removes 30 kHz (%.0f dB); 44.1 to 48 kHz\n", 20.0 * std::log10(e / 0.5 + 1e-12));
+}
+
 // Insert chain presets: order, settings and chain mix come back on another channel; a kept slot is left alone.
 static void testChainPreset() {
   Engine e(SR);
@@ -891,6 +919,7 @@ int main() {
   testMetronome();
   testTakeLists();
   testChainPreset();
+  testResampler();
   testInputMix();
   testUndoState();
   testMonitoringAndLayering();
