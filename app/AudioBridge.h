@@ -8,6 +8,7 @@
 #include <filesystem>
 #include "airdaw/engine.h"
 #include "airdaw/session.h"
+#include "SystemCapture.h"
 
 void raiseWorkerThreadPriority();  // Platform.cpp
 
@@ -28,6 +29,8 @@ class AudioBridge : public juce::AudioIODeviceCallback {
   std::atomic<bool> testTone{false};
   // Counts device callbacks so the UI can tell "device open" from "device actually delivering audio".
   std::atomic<juce::uint32> callbacks{0};
+  // What Windows plays, as inputs kSystemInL / kSystemInR (started while a track uses it).
+  SystemCapture systemAudio;
 
   // How sessions recreate hosted plugins (VST3). Applied to the current and every future engine.
   void setInsertFactory(airdaw::InsertFactory f) { factory_ = std::move(f); if (owned_) owned_->setInsertFactory(factory_); }
@@ -54,6 +57,8 @@ class AudioBridge : public juce::AudioIODeviceCallback {
     sr_ = sr;
     phase_ = 0;
     tone_.assign(airdaw::kMaxBlock, 0.f);
+    zero_.assign(airdaw::kMaxBlock, 0.f); sysL_.assign(airdaw::kMaxBlock, 0.f); sysR_.assign(airdaw::kMaxBlock, 0.f);
+    systemAudio.setOutputRate(sr);
     bufferSize_ = d->getCurrentBufferSizeSamples();
     latency_ = d->getInputLatencyInSamples() + d->getOutputLatencyInSamples();
   }
@@ -64,7 +69,16 @@ class AudioBridge : public juce::AudioIODeviceCallback {
     callbacks.fetch_add(1, std::memory_order_relaxed);
     auto* e = engine();
     if (!e) { for (int c = 0; c < nOut; ++c) juce::FloatVectorOperations::clear(out[c], n); return; }
-    if (testTone.load(std::memory_order_relaxed) && n <= airdaw::kMaxBlock) {
+    const bool sys = systemAudio.active() && n <= airdaw::kMaxBlock && !sysL_.empty();
+    if (sys) {  // the hardware inputs, silence up to the system pair, then the system audio
+      systemAudio.read(sysL_.data(), sysR_.data(), n);
+      const float* merged[kInputSlots];
+      const int m = std::min(nIn, kSystemInL);
+      for (int c = 0; c < kInputSlots; ++c) merged[c] = c < m ? in[c] : zero_.data();
+      merged[kSystemInL] = sysL_.data(); merged[kSystemInR] = sysR_.data();
+      if (toneOn_) { e->track(0).inputL = savedInput_; e->track(0).audition = false; toneOn_ = false; }
+      e->process(merged, kInputSlots, out, nOut, n);
+    } else if (testTone.load(std::memory_order_relaxed) && n <= airdaw::kMaxBlock) {
       for (int i = 0; i < n; ++i) { tone_[i] = 0.25f * std::sin(phase_); phase_ += 2.0 * 3.14159265358979 * 440.0 / sr_; }
       if (phase_ > 6.283185307179586) phase_ -= 6.283185307179586;
       const int m = std::min(nIn, 32);
@@ -97,7 +111,7 @@ class AudioBridge : public juce::AudioIODeviceCallback {
   std::atomic<airdaw::Engine*> engine_{nullptr};
   std::mutex retiredLock_;
   std::vector<std::unique_ptr<airdaw::Engine>> retired_;  // replaced engines, freed by releaseRetired()
-  std::vector<float> tone_;
+  std::vector<float> tone_, zero_, sysL_, sysR_;
   bool toneOn_ = false;
   int savedInput_ = -1;
   double sr_ = 48000, phase_ = 0;

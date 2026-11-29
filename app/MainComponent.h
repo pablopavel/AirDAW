@@ -105,6 +105,8 @@ class MainComponent : public juce::Component, public juce::DragAndDropContainer,
   void startImport(std::vector<importer::FileInfo> files, const ui::ImportChoice& c);
   int emptyTrack(const std::vector<int>& taken);  // a shown track with no takes and no plugins, or -1
   std::unique_ptr<ui::ImportWindow> importWin_;
+  juce::String sysError_;
+  juce::uint32 snapHoldUntil_ = 0;  // test hook: the snapshot waits until then  // the last system audio error shown
   std::function<void()> onImportDone;  // test hook
  public:
   bool isInterestedInFileDrag(const juce::StringArray& files) override;

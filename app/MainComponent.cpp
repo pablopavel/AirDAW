@@ -1017,6 +1017,19 @@ void MainComponent::timerCallback() {
     setTransform(juce::AffineTransform::translation((float)rng.nextInt({-2, 3}), (float)rng.nextInt({-2, 3})));
   }
   auto* e = bridge_.engine();
+  if (e && tick_ % 15 == 0) {  // system audio: captured while a shown track uses it
+    bool want = false;
+    for (int t = 0; t < mixer_.tracksShown(); ++t) want |= e->track(t).inputL.load() == kSystemInL;
+    if (want != bridge_.systemAudio.active()) {
+      bridge_.systemAudio.setActive(want);
+      if (want) note("System audio: capturing what Windows plays");
+    }
+    if (want) {
+      const auto err = bridge_.systemAudio.error();
+      if (err.isNotEmpty() && err != sysError_) note(err, true);
+      sysError_ = err;
+    }
+  }
   if (e && e != autoEngine_) {  // first run, or the engine was rebuilt for a new sample rate
     autoEngine_ = e;
     pluginWindow_.reset();
@@ -1549,6 +1562,19 @@ void MainComponent::runScenario(const juce::String& nameIn) {
       startImport(infos, ch);
     }
   }
+  if (name == "sysaudio") {  // test hook: track 5 on System audio for ~20 s; capture stats each second to %TEMP%/airdaw-sysaudio.txt
+    e->track(4).inputL = kSystemInL; e->track(4).inputR = kSystemInR; e->track(4).monitor = false;
+    snapHoldUntil_ = juce::Time::getMillisecondCounter() + 21000;
+    auto log = std::make_shared<juce::String>();
+    for (int k = 1; k <= 20; ++k)
+      juce::Timer::callAfterDelay(k * 1000, [this, k, log] {
+        auto& s = bridge_.systemAudio;
+        *log << k << "s active=" << (int)s.active() << " dev=" << s.deviceName() << " in=" << s.captureRate() << " out=" << bridge_.sampleRate()
+             << " fill=" << juce::String(s.fillMs(), 1) << "ms speed=" << juce::String(s.speed(), 6) << " underruns=" << (juce::int64)s.underruns()
+             << " peak=" << juce::String(s.takePeak(), 4) << " err=" << s.error() << "\n";
+        juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw-sysaudio.txt").replaceWithText(*log);
+      });
+  }
   if (name == "chain") {  // test hook: track 1's chain saved to a temp preset, loaded onto track 2 (old plugin replaced)
     e->setInsert(0, 0, "ToTape8"); e->setInsert(0, 1, "Galactic"); e->track(0).chainMix = 0.7f;
     e->setInsert(1, 3, "Density2");
@@ -1719,7 +1745,7 @@ void MainComponent::takeSnapshot(const juce::File& png, const juce::String& scen
 
 // An export in progress: wait for it (up to 5 minutes), then take the picture.
 void MainComponent::snapshotWhenDone(const juce::File& png, const juce::String& scenario, int waited) {
-  if (exportJob_ && waited < 600) {
+  if ((exportJob_ || juce::Time::getMillisecondCounter() < snapHoldUntil_) && waited < 600) {
     juce::Timer::callAfterDelay(500, [this, png, scenario, waited] { snapshotWhenDone(png, scenario, waited + 1); });
     return;
   }

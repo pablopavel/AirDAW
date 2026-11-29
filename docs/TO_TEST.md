@@ -35,6 +35,12 @@ newer (the workflow checks every Monday).
 - [ ] Track stems / bus stems (with and without the mix): one numbered file per playing track or bus in the stems folder; together they sound like the mix; "Master inserts on stems" off leaves the master's plugins out.
 - [ ] Cancel during an export removes its files; an export with a soloed track only has the soloed ones.
 
+## System audio input (a track's In button > System audio)
+- [ ] Pick System audio on a track, arm it, play a YouTube video and record: the take has the video's sound, clean (no clicks or dropouts), at the right pitch.
+- [ ] A long capture (10+ minutes) stays clean; changing Windows' default output device while it runs switches to the new one.
+- [ ] With AirDAW on ASIO, the take has only the other apps' sound; on Windows Audio with the same output, AirDAW's own playback is captured too (expected).
+- [ ] Choosing another input (or None) on every such track stops the capture.
+
 ## Import (Project > Import audio, Ctrl+I, or drop files on the window)
 - [ ] Import several stems: each lands on its own track (empty tracks first, then new ones), named after the file, stereo files on stereo tracks, all starting at 0:00 and in time with each other.
 - [ ] A file at another sample rate (e.g. 44.1 kHz into a 96 kHz project) plays at the right pitch and speed; the copy is in the project's audio folder.

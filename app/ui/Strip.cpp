@@ -1,5 +1,6 @@
 #include "Strip.h"
 #include "AirLookAndFeel.h"
+#include "../SystemCapture.h"
 
 namespace ui {
 
@@ -161,10 +162,20 @@ void Strip::chooseInput() {
     for (int i = 0; i < n; ++i) m.addItem(10 + i, "In " + juce::String(i + 1), true, l == i && !pair);
   };
   if (st) { pairs(); singles(); } else { singles(); if (n > 1) pairs(); }
+  if (SystemCapture::supported()) {
+    m.addSectionHeader("This computer");
+    m.addItem(200, "System audio (what Windows plays: YouTube, other apps)", true, l == kSystemInL);
+  }
   m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&in_), [this, st](int r) {
     auto* e2 = ctx_.engine(); if (!e2 || r == 0) return;
     auto& ch = e2->track(id_);
     if (r == 1) { ch.inputL = -1; ch.inputR = -1; ch.inputMix = false; return; }
+    if (r == 200) {  // both sides (mixed on a mono track); monitoring off: Windows already plays it
+      ch.inputL = kSystemInL; ch.inputR = kSystemInR; ch.inputMix = !st; ch.monitor = false;
+      ctx_.note(juce::String(ch.name) + ": input = System audio. Arm (R) and record to capture what Windows plays; "
+                "monitoring is off so you don't hear it twice");
+      return;
+    }
     if (r >= 100) { ch.inputL = r - 100; ch.inputR = r - 99; ch.inputMix = !st; return; }
     ch.inputMix = false; ch.inputL = r - 10; ch.inputR = -1;
   });
@@ -210,7 +221,7 @@ void Strip::sync() {
     chn_.setButtonText(c.stereo.load() ? "Stereo" : "Mono"); chn_.setToggleState(true, juce::dontSendNotification);
     const int l = c.inputL.load(), ir = c.inputR.load();
     const bool two = ir >= 0 && (c.stereo.load() || c.inputMix.load());
-    in_.setButtonText(l < 0 ? juce::String("In -") : two ? "In " + juce::String(l + 1) + "+" + juce::String(ir + 1) : "In " + juce::String(l + 1));
+    in_.setButtonText(l < 0 ? juce::String("In -") : l == kSystemInL ? juce::String("System") : two ? "In " + juce::String(l + 1) + "+" + juce::String(ir + 1) : "In " + juce::String(l + 1));
     const int rt = c.route.load();
     route_.setButtonText(juce::String(juce::CharPointer_UTF8("\xe2\x86\x92 ")) + (rt == 0 ? "Master" : "Bus " + juce::String(rt)));
     r_.setToggleState(c.armed.load(), juce::dontSendNotification);

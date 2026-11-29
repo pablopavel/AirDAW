@@ -37,6 +37,8 @@ Runs on Windows 11 with ASIO (tested with a Black Lion Revolution 2x2 at 96 kHz 
   AAC (.m4a, both through Windows' own encoders) or Ogg Vorbis, at any sample rate (windowed-sinc conversion), peak or
   loudness normalising (-14 / -16 / -23 LUFS, never above -1 dBTP), a chosen tail; the range is set on a small
   waveform with start / end handles you can listen to.
+  System audio input (Windows): any track can record what Windows plays (YouTube, other apps) through WASAPI loopback,
+  clock-drift corrected into the project's rate.
   Import (Ctrl+I or drag and drop): WAV, AIFF, FLAC, Ogg or MP3 files as new tracks or takes, converted to the
   project's rate, optionally lined up by Broadcast WAV time stamps and taking the project tempo from ACID info or the name.
   Undo / redo (Ctrl+Z, Ctrl+Y) for mixer, insert, track, take, tempo and loop edits.
