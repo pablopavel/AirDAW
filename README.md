@@ -1,6 +1,10 @@
 # AirDAW (work in progress)
 Lightweight open-source DAW built around the Airwindows effects. License: AGPLv3, Copyright (C) 2026 trashmannightcrawler (see NOTICE.md).
 
+## Download (Windows)
+[`dist/AirDAW-win64.zip`](dist/AirDAW-win64.zip): unzip anywhere and run `AirDAW.exe` (64-bit Windows 10/11; nothing to install,
+ASIO and WASAPI built in). It is not code-signed, so Windows SmartScreen may ask once: "More info" > "Run anyway".
+
 ## Layout
 - `core/`   audio engine, Airwindows host, sessions, recording, export, loudness analysis (no GUI / audio-driver dependency; builds and tests headless)
 - `app/`    the JUCE application: deck, mixer, insert panel, meter dock / reference suite, Listen mode, Display and Plugins panels, MIDI Learn

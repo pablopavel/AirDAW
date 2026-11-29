@@ -10,11 +10,16 @@ namespace ui {
 
 class SettingsContent : public juce::Component, private juce::Timer {
  public:
-  SettingsContent(AppCtx& ctx) : ctx_(ctx), selector_(ctx.devices, 0, 2, 0, 2, true, false, true, false), tempo_(ctx) {
+  SettingsContent(AppCtx& ctx) : ctx_(ctx), selector_(ctx.devices, 0, kMaxHardwareIns, 0, kMaxHardwareOuts, true, false, true, false), tempo_(ctx) {
     for (juce::Component* c : std::initializer_list<juce::Component*>{&selector_, &tone_, &bpm_, &tap_, &beats_, &countIn_, &level_,
                                                                       &sound_, &tempo_, &autoSave_, &autoEvery_, &autoInfo_,
-                                                                      &cloud_, &cloudDir_, &cloudNow_, &cloudPath_, &cloudInfo_})
+                                                                      &cloud_, &cloudDir_, &cloudNow_, &cloudPath_, &cloudInfo_, &masterOut_})
       addAndMakeVisible(c);
+    masterOut_.setTooltip("The outputs the master (the whole mix, the click and the monitor section) plays on; the other outputs stay silent");
+    masterOut_.onChange = [this] {
+      const int p = juce::jmax(0, masterOut_.getSelectedId() - 1);
+      ctx_.bridge.masterPair = p; ctx_.props.setValue("audio.masterPair", p); ctx_.props.saveIfNeeded();
+    };
     tone_.setButtonText("Test tone on track 1 (440 Hz, -15 dBFS)");
     tone_.onClick = [this] { ctx_.bridge.testTone = tone_.getToggleState(); if (tone_.getToggleState()) ctx_.requireAudio("Test tone"); };
     bpm_.setSliderStyle(juce::Slider::IncDecButtons); bpm_.setTextBoxStyle(juce::Slider::TextBoxLeft, false, 60, 26);
@@ -52,7 +57,23 @@ class SettingsContent : public juce::Component, private juce::Timer {
     startTimerHz(4);
     updateSize();
   }
-  void updateSize() { setSize(640, 1040 + tempo_.preferredHeight()); resized(); }
+  void updateSize() { setSize(640, 1078 + tempo_.preferredHeight()); resized(); }
+  // The master output choice: one item per pair of the enabled outputs, named by their output numbers.
+  void syncMasterOut() {
+    juce::StringArray pairs;
+    if (auto* d = ctx_.devices.getCurrentAudioDevice()) {
+      const auto bits = d->getActiveOutputChannels();
+      std::vector<int> on; for (int c = 0; c < bits.getHighestBit() + 1; ++c) if (bits[c]) on.push_back(c + 1);
+      for (size_t i = 0; i + 1 < on.size(); i += 2) pairs.add("Outputs " + juce::String(on[i]) + " + " + juce::String(on[i + 1]));
+    }
+    if (pairs.isEmpty()) pairs.add("Outputs 1 + 2");
+    if (pairs != masterPairs_) {
+      masterPairs_ = pairs; masterOut_.clear(juce::dontSendNotification);
+      for (int i = 0; i < pairs.size(); ++i) masterOut_.addItem(pairs[i], i + 1);
+    }
+    const int p = juce::jlimit(0, pairs.size() - 1, ctx_.bridge.masterPair.load());
+    masterOut_.setSelectedId(p + 1, juce::dontSendNotification);
+  }
 
   std::function<void(bool on, int intervalId)> onAutoSave;
   std::function<juce::String()> autoSaveInfo;
@@ -63,6 +84,7 @@ class SettingsContent : public juce::Component, private juce::Timer {
   std::function<juce::String()> cloudInfo;
 
   void sync() {
+    syncMasterOut();
     auto* e = ctx_.engine(); if (!e) return;
     auto& m = e->metronome();
     if (!bpm_.isMouseButtonDown()) bpm_.setValue(m.bpm.load(), juce::dontSendNotification);
@@ -99,6 +121,7 @@ class SettingsContent : public juce::Component, private juce::Timer {
     g.drawText("Tempo (BPM)", 24, bpm_.getY(), 120, 26, juce::Justification::centredLeft);
     g.drawText("Beats / count-in", 24, beats_.getY(), 120, 26, juce::Justification::centredLeft);
     g.drawText("Click level", 24, level_.getY(), 120, 26, juce::Justification::centredLeft);
+    g.drawText("Master output", 24, masterY_, 120, 26, juce::Justification::centredLeft);
     g.drawText("Click sound", 24, sound_.getY(), 120, 26, juce::Justification::centredLeft);
     g.drawText("Tempo changes", 24, tempoY_, 140, 26, juce::Justification::centredLeft);
     g.setFont(Theme::uiFont(12.f));
@@ -110,6 +133,8 @@ class SettingsContent : public juce::Component, private juce::Timer {
     auto r = getLocalBounds().reduced(16);
     r.removeFromTop(24);
     selector_.setBounds(r.removeFromTop(470));
+    masterOut_.setBounds(r.removeFromTop(28).withTrimmedLeft(140).withWidth(260)); masterY_ = masterOut_.getY();
+    r.removeFromTop(10);
     tone_.setBounds(r.removeFromTop(28).withTrimmedLeft(8));
     r.removeFromTop(22); metroY_ = r.getY(); r.removeFromTop(28);
     { auto br = r.removeFromTop(28).withTrimmedLeft(140); bpm_.setBounds(br.removeFromLeft(170)); br.removeFromLeft(8); tap_.setBounds(br.removeFromLeft(70)); }
@@ -150,10 +175,11 @@ class SettingsContent : public juce::Component, private juce::Timer {
   juce::ToggleButton tone_, autoSave_, cloud_;
   juce::TextButton tap_, cloudDir_, cloudNow_;
   juce::Slider bpm_, level_;
-  juce::ComboBox beats_, countIn_, autoEvery_, sound_;
+  juce::ComboBox beats_, countIn_, autoEvery_, sound_, masterOut_;
+  juce::StringArray masterPairs_;
   TempoList tempo_;
   juce::Label autoInfo_, cloudInfo_, cloudPath_;
-  int metroY_ = 0, autoY_ = 0, tempoY_ = 0, cloudY_ = 0;
+  int metroY_ = 0, autoY_ = 0, tempoY_ = 0, cloudY_ = 0, masterY_ = 0;
 };
 
 class SettingsWindow : public juce::DocumentWindow {

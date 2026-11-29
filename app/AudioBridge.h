@@ -1,6 +1,7 @@
 // Connects JUCE's audio device callback to the AirDAW engine.
 #pragma once
 #include <juce_audio_devices/juce_audio_devices.h>
+#include <array>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -31,6 +32,8 @@ class AudioBridge : public juce::AudioIODeviceCallback {
   std::atomic<juce::uint32> callbacks{0};
   // What Windows plays, as inputs kSystemInL / kSystemInR (started while a track uses it).
   SystemCapture systemAudio;
+  // Which pair of the enabled outputs the master plays on (0 = the first two); the others stay silent.
+  std::atomic<int> masterPair{0};
 
   // How sessions recreate hosted plugins (VST3). Applied to the current and every future engine.
   void setInsertFactory(airdaw::InsertFactory f) { factory_ = std::move(f); if (owned_) owned_->setInsertFactory(factory_); }
@@ -77,7 +80,7 @@ class AudioBridge : public juce::AudioIODeviceCallback {
       for (int c = 0; c < kInputSlots; ++c) merged[c] = c < m ? in[c] : zero_.data();
       merged[kSystemInL] = sysL_.data(); merged[kSystemInR] = sysR_.data();
       if (toneOn_) { e->track(0).inputL = savedInput_; e->track(0).audition = false; toneOn_ = false; }
-      e->process(merged, kInputSlots, out, nOut, n);
+      e->process(merged, kInputSlots, routed(out, nOut), nOut, n);
     } else if (testTone.load(std::memory_order_relaxed) && n <= airdaw::kMaxBlock) {
       for (int i = 0; i < n; ++i) { tone_[i] = 0.25f * std::sin(phase_); phase_ += 2.0 * 3.14159265358979 * 440.0 / sr_; }
       if (phase_ > 6.283185307179586) phase_ -= 6.283185307179586;
@@ -88,11 +91,20 @@ class AudioBridge : public juce::AudioIODeviceCallback {
       if (!toneOn_) { savedInput_ = e->track(0).inputL.load(); toneOn_ = true; }
       e->track(0).inputL = m;
       e->track(0).audition = true;            // heard without arming track 1
-      e->process(merged, m + 1, out, nOut, n);
+      e->process(merged, m + 1, routed(out, nOut), nOut, n);
     } else {
       if (toneOn_) { e->track(0).inputL = savedInput_; e->track(0).audition = false; toneOn_ = false; }  // restore the user's input
-      e->process(in, nIn, out, nOut, n);
+      e->process(in, nIn, routed(out, nOut), nOut, n);
     }
+  }
+
+  // The output buffers with the master's pair first (the engine writes the master to the first two and silences the rest).
+  float* const* routed(float* const* out, int nOut) {
+    const int p = masterPair.load(std::memory_order_relaxed);
+    if (p <= 0 || nOut < 2 * p + 2 || nOut > kMaxHardwareOuts) return out;
+    routed_[0] = out[2 * p]; routed_[1] = out[2 * p + 1];
+    int k = 2; for (int c = 0; c < nOut; ++c) if (c != 2 * p && c != 2 * p + 1) routed_[k++] = out[c];
+    return routed_.data();
   }
 
   // Message thread, after the UI has dropped everything that belonged to replaced engines.
@@ -112,6 +124,7 @@ class AudioBridge : public juce::AudioIODeviceCallback {
   std::mutex retiredLock_;
   std::vector<std::unique_ptr<airdaw::Engine>> retired_;  // replaced engines, freed by releaseRetired()
   std::vector<float> tone_, zero_, sysL_, sysR_;
+  std::array<float*, kMaxHardwareOuts> routed_{};
   bool toneOn_ = false;
   int savedInput_ = -1;
   double sr_ = 48000, phase_ = 0;

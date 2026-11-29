@@ -57,7 +57,9 @@ MainComponent::MainComponent(bool snapshotMode) : snapshotMode_(snapshotMode) {
   // Reopen the last audio device (e.g. ASIO) unless taking a test snapshot.
   std::unique_ptr<juce::XmlElement> saved = snapshotMode_ ? nullptr : props_->getXmlValue("audioDevice");
   stamp("opening audio device " + (saved ? saved->getStringAttribute("deviceType") + " \"" + saved->getStringAttribute("audioOutputDeviceName") + "\"" : juce::String("(default)")));
-  juce::String err = devices_.initialise(2, 2, saved.get(), true);  // Black Lion Revolution 2x2 is 2-in/2-out
+  // A new setup turns on every input and output the interface has (a saved one keeps its own choice).
+  juce::String err = devices_.initialise(kMaxHardwareIns, kMaxHardwareOuts, saved.get(), true);
+  bridge_.masterPair = props_->getIntValue("audio.masterPair", 0);
   // A driver that took this long to fail is stuck: retrying would freeze the window again (see updateDeviceStatus).
   if (devices_.getCurrentAudioDevice() == nullptr && juce::Time::getMillisecondCounterHiRes() - startT > 1500.0) reconnectStopped_ = true;
   stamp("audio device: " +(devices_.getCurrentAudioDevice() ? devices_.getCurrentAudioDevice()->getName() + " @ " + juce::String(devices_.getCurrentAudioDevice()->getCurrentSampleRate()) : juce::String("none")) + (err.isNotEmpty() ? " (" + err + ")" : juce::String()));

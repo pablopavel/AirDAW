@@ -3,7 +3,7 @@
 Built and covered by the engine tests and snapshot checks, but not yet tried with real hardware and real recordings.
 When something works, it is removed from this list; when it doesn't, it gets a note and a fix.
 
-Last updated: 2026-11-27
+Last updated: 2026-11-29
 
 ## Mixer extras
 - [ ] Channel polarity (⌀) on tracks and buses: flips the sound; takes recorded with ⌀ on play back normally.
@@ -23,6 +23,8 @@ newer (the workflow checks every Monday).
 - [ ] Roll back, restart: the previous build is back.
 
 ## Audio device
+- [ ] A bigger interface (e.g. Focusrite 4i4 / 18i20, its "Focusrite USB ASIO" driver): every input and output can be turned on in Audio settings, each track's In menu lists all inputs, several armed tracks record at once.
+- [ ] Audio settings > Master output: the mix plays on the chosen pair (e.g. Outputs 3 + 4) and the other outputs stay silent; the choice is kept after a restart.
 - [ ] If the interface drops out (USB), AirDAW reconnects by itself; if the driver is stuck, the footer says so and the window stays responsive.
 - [ ] Switching the audio driver / sample rate with the Hit Record Meter loaded no longer crashes.
 
@@ -83,6 +85,7 @@ newer (the workflow checks every Monday).
 - [ ] Delete preset and Show the presets folder work; a chain with a missing VST3 loads the rest with a warning.
 
 ## Projects
+- [ ] Ctrl+S saves (Ctrl+Shift+S: Save As) after clicking any control, and from the drum machine window.
 - [ ] Double-clicking a .airdaw file opens that project; with AirDAW already open, it opens in the running window.
 - [ ] Cloud backup (Audio settings): Choose folder → My Drive (Google Drive for desktop running); Save → My Drive\AirDAW\<project> appears with the .airdaw, audio and autosave folders, and Drive uploads it.
 - [ ] Cloud backup: an auto-save is copied too; only changed files copy again ("up to date" when nothing changed); a save during recording copies after you stop.
@@ -96,3 +99,6 @@ newer (the workflow checks every Monday).
 
 ## Not built yet (roadmap)
 - Cable round-trip latency test and the lowest crackle-free buffer size (needs a patch cable from an output to an input).
+- A downloadable AirDAW.exe on the GitHub repo (a release by hand, or a workflow that builds one per version tag).
+- A Linux version (build fixes, then MP3/AAC export, system audio capture, plugin-library .so, AppImage packaging).
+- Real drum sample packs as kits (the user will look for packs).

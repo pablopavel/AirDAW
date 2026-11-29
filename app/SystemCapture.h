@@ -13,6 +13,7 @@
 
 constexpr int kSystemInL = 60, kSystemInR = 61;  // input indices of the system audio pair (past any hardware input)
 constexpr int kInputSlots = 62;
+constexpr int kMaxHardwareIns = kSystemInL, kMaxHardwareOuts = 64;  // every channel of big interfaces (an 18i20 has 18 / 20)
 
 class SystemCapture : private juce::Thread {
  public:
