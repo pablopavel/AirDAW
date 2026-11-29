@@ -190,6 +190,7 @@ MainComponent::~MainComponent() {
   pluginWindow_.reset();
   pluginInfo_.reset();
   exportWin_.reset(); exportJob_.reset();  // an export in progress stops; its window goes
+  importWin_.reset();
   settings_.reset();
   dock_.setPlugin(nullptr);
   devices_.removeAudioCallback(&bridge_);
@@ -424,6 +425,7 @@ bool MainComponent::keyPressed(const juce::KeyPress& k, juce::Component*) {
   if (m.isCommandDown() && k.getKeyCode() == 'S') { saveSession(m.isShiftDown()); return true; }
   if (m.isCommandDown() && k.getKeyCode() == 'O') { openSession(); return true; }
   if (m.isCommandDown() && k.getKeyCode() == 'N') { newSession(); return true; }
+  if (m.isCommandDown() && k.getKeyCode() == 'I') { importAudio(); return true; }
   if (m.isCommandDown() && k.getKeyCode() == 'E') { exportMix(); return true; }
   if (k == juce::KeyPress::spaceKey) {
     auto* e = bridge_.engine();
@@ -447,6 +449,7 @@ void MainComponent::showProjectMenu() {
   m.addItem(1, "New", true, false); m.addItem(2, juce::String(juce::CharPointer_UTF8("Open\xe2\x80\xa6")));
   m.addItem(3, "Save", true, false); m.addItem(4, juce::String(juce::CharPointer_UTF8("Save As\xe2\x80\xa6")));
   m.addSeparator();
+  m.addItem(9, juce::String(juce::CharPointer_UTF8("Import audio\xe2\x80\xa6")) + "   (Ctrl+I)");
   m.addItem(8, juce::String(juce::CharPointer_UTF8("Export mix\xe2\x80\xa6")) + "   (Ctrl+E)");
   m.addSeparator();
   m.addItem(7, juce::String(juce::CharPointer_UTF8("Audio settings\xe2\x80\xa6")));
@@ -458,7 +461,7 @@ void MainComponent::showProjectMenu() {
     switch (r) {
       case 1: newSession(); break; case 2: openSession(); break; case 3: saveSession(false); break; case 4: saveSession(true); break;
       case 20: undoStep(false); break; case 21: undoStep(true); break;
-      case 5: chooseMeterPlugin(); break; case 6: sessionFolder().revealToUser(); break; case 7: showAudioSettings(); break; case 8: exportMix(); break; default: break;
+      case 5: chooseMeterPlugin(); break; case 6: sessionFolder().revealToUser(); break; case 7: showAudioSettings(); break; case 8: exportMix(); break; case 9: importAudio(); break; default: break;
     }
   });
 }
@@ -772,6 +775,126 @@ void MainComponent::collectTakes() {
     if (t.droppedFrames) note("WARNING: disk fell behind, " + juce::String((int)t.droppedFrames) + " frames dropped on track " + juce::String(t.track + 1));
   }
   for (auto& err : e->pollRecordingErrors()) note("RECORDING FAILED: " + juce::String::fromUTF8(err.c_str()) + " - the take was not saved", true);
+}
+
+// ---------------------------------------------------------------- import
+void MainComponent::importAudio() {
+  chooser_ = std::make_shared<juce::FileChooser>("Import audio (whole tracks or stems)", juce::File::getSpecialLocation(juce::File::userHomeDirectory),
+                                                 importer::wildcard());
+  chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems,
+                        [this](const juce::FileChooser& c) { if (c.getResults().size() > 0) showImport(c.getResults()); });
+}
+
+bool MainComponent::isInterestedInFileDrag(const juce::StringArray& files) {
+  for (auto& f : files) if (importer::isAudioFile(juce::File(f))) return true;
+  return false;
+}
+void MainComponent::filesDropped(const juce::StringArray& files, int, int) {
+  juce::Array<juce::File> a;
+  for (auto& f : files) if (importer::isAudioFile(juce::File(f))) a.add(juce::File(f));
+  if (!a.isEmpty()) showImport(a);
+}
+
+void MainComponent::showImport(const juce::Array<juce::File>& files) {
+  auto* e = bridge_.engine(); if (!e) return;
+  if (e->transport().recording.load()) { note("Stop recording before importing", true); return; }
+  std::vector<importer::FileInfo> infos;
+  for (auto& f : files) infos.push_back(importer::probe(f));
+  std::sort(infos.begin(), infos.end(), [](auto& a, auto& b) { return a.file.getFileName().compareNatural(b.file.getFileName()) < 0; });
+  std::vector<std::pair<int, juce::String>> tracks;
+  const auto removed = mixer_.removedTracks();
+  for (int t = 0; t < mixer_.tracksShown(); ++t) {
+    bool gone = false; if (auto* a = removed.getArray()) for (auto& v : *a) gone |= (int)v == t;
+    if (!gone) tracks.push_back({t, juce::String(e->track(t).name)});
+  }
+  importWin_ = std::make_unique<ui::ImportWindow>(infos, e->sampleRate(), (double)e->transport().pos.load() / e->sampleRate(),
+                                                  (double)e->metronome().bpm.load(), tracks);
+  auto& c = importWin_->content();
+  c.onCancel = [this] { juce::MessageManager::callAsync([this] { importWin_.reset(); }); };
+  c.onImport = [this, infos](const ui::ImportChoice& ch) {
+    juce::MessageManager::callAsync([this] { importWin_.reset(); });
+    startImport(infos, ch);
+  };
+}
+
+int MainComponent::emptyTrack(const std::vector<int>& taken) {
+  auto* e = bridge_.engine(); if (!e) return -1;
+  const auto removed = mixer_.removedTracks();
+  for (int t = 0; t < mixer_.tracksShown(); ++t) {
+    bool gone = std::find(taken.begin(), taken.end(), t) != taken.end();
+    if (auto* a = removed.getArray()) for (auto& v : *a) gone |= (int)v == t;
+    if (gone || e->numTakes(t) > 0 || e->track(t).armed.load()) continue;
+    bool fx = false; for (int s = 0; s < airdaw::kMaxInserts; ++s) fx |= e->insertAt(t, s) != nullptr;
+    if (!fx) return t;
+  }
+  return -1;
+}
+
+void MainComponent::startImport(std::vector<importer::FileInfo> files, const ui::ImportChoice& c) {
+  auto* e = bridge_.engine(); if (!e) return;
+  if (e->transport().recording.load()) { note("Stop recording before importing", true); return; }
+  const double sr = e->sampleRate();
+  const juce::int64 base = c.place == 1 ? e->transport().pos.load() : 0;
+  double minRef = -1.0;  // the earliest time stamp (seconds) among the files imported
+  for (size_t i = 0; i < files.size(); ++i)
+    if (c.dest[i] != -2 && files[i].timeRef >= 0) {
+      const double s = (double)files[i].timeRef / files[i].rate;
+      minRef = minRef < 0 ? s : juce::jmin(minRef, s);
+    }
+  auto dir = sessionFolder().getChildFile("audio"); dir.createDirectory();
+  std::vector<importer::Item> items; std::vector<int> dest; std::vector<juce::int64> starts;
+  bool converted = false;
+  for (size_t i = 0; i < files.size(); ++i) {
+    if (c.dest[i] == -2) continue;
+    auto out = dir.getChildFile(juce::File::createLegalFileName(files[i].file.getFileNameWithoutExtension()) + ".wav").getNonexistentSibling(false);
+    items.push_back({files[i], out});
+    dest.push_back(c.dest[i]);
+    juce::int64 st = base;
+    if (c.lineUp && files[i].timeRef >= 0) st += (juce::int64)std::llround(((double)files[i].timeRef / files[i].rate - minRef) * sr);
+    starts.push_back(st);
+    converted |= std::abs(files[i].rate - sr) > 0.5;
+  }
+  if (items.empty()) return;
+  juce::Component::SafePointer<MainComponent> sp(this);
+  auto* job = new importer::Job(std::move(items), sr, [sp, dest, starts, c, converted](std::vector<importer::Done> made, juce::String err) {
+    if (!sp) return;
+    auto* en = sp->bridge_.engine(); if (!en) return;
+    if (err.isNotEmpty()) { sp->note("IMPORT FAILED: " + err, true); return; }
+    if (made.empty()) { sp->note("Import cancelled"); return; }
+    std::vector<int> used; int fresh = 0, onto = 0; juce::StringArray failed;
+    for (size_t i = 0; i < made.size() && i < dest.size(); ++i) {
+      const auto name = made[i].in.getFileNameWithoutExtension();
+      int t = dest[i];
+      if (t < 0) {
+        t = sp->emptyTrack(used);
+        if (t < 0) t = sp->mixer_.claimTrack();
+        if (t < 0) { failed.add(name + " (no free track)"); made[i].out.deleteFile(); continue; }
+        auto& ch = en->track(t);
+        ch.name = name.toStdString(); ch.stereo = made[i].channels == 2; ch.mute = false; ch.solo = false;
+        ++fresh;
+      } else ++onto;
+      used.push_back(t);
+      const int idx = en->addTake(t, made[i].out.getFullPathName().toStdString(), starts[i]);
+      if (idx < 0) { failed.add(name); continue; }
+      en->clearComp(t);
+      en->setActiveTake(t, idx);
+    }
+    juce::String msg; msg << "Imported " << (int)(fresh + onto) << (fresh + onto == 1 ? " file" : " files");
+    if (fresh > 0) msg << " onto " << fresh << " new track" << (fresh == 1 ? "" : "s");
+    if (onto > 0) msg << (fresh > 0 ? " and " : " as ") << onto << " new take" << (onto == 1 ? "" : "s");
+    if (converted) msg << " (sample rate converted)";
+    if (c.setTempo) {
+      en->metronome().bpm = (float)c.bpm;
+      if (c.beatsPerBar > 0) en->metronome().beatsPerBar = c.beatsPerBar;
+      msg << "; tempo " << juce::String(c.bpm, 2).trimCharactersAtEnd("0").trimCharactersAtEnd(".") << " BPM";
+      if (c.beatsPerBar > 0) msg << ", " << c.beatsPerBar << "/4";
+    }
+    if (!failed.isEmpty()) msg << ". NOT imported: " << failed.joinIntoString(", ");
+    sp->note(msg, !failed.isEmpty());
+    sp->resized(); sp->repaint();
+    if (sp->onImportDone) sp->onImportDone();
+  });
+  job->launchThread();
 }
 
 // ---------------------------------------------------------------- export
@@ -1389,6 +1512,43 @@ void MainComponent::runScenario(const juce::String& nameIn) {
       });
     });
   }
+  if (name == "import" || name == "import-run") {  // test hook: three test files (ACID tempo + time stamps, a 48 kHz mono one, a tempo in the name)
+    const auto d = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw_importtest");
+    d.deleteRecursively(); d.createDirectory();
+    auto make = [&](const juce::String& nm, double rate, int ch, double secs, std::unordered_map<juce::String, juce::String> md) {
+      juce::WavAudioFormat wav;
+      auto f = d.getChildFile(nm);
+      std::unique_ptr<juce::OutputStream> os(f.createOutputStream().release());
+      auto w = wav.createWriterFor(os, juce::AudioFormatWriterOptions().withSampleRate(rate).withNumChannels(ch).withBitsPerSample(24).withMetadataValues(md));
+      if (!w) return f;
+      juce::AudioBuffer<float> b(ch, (int)(rate * secs));
+      for (int c2 = 0; c2 < ch; ++c2) for (int i = 0; i < b.getNumSamples(); ++i) b.setSample(c2, i, 0.3f * (float)std::sin(6.2831853 * 220.0 * (c2 + 1) * i / rate));
+      w->writeFromAudioSampleBuffer(b, 0, b.getNumSamples());
+      return f;
+    };
+    std::unordered_map<juce::String, juce::String> drums{{juce::WavAudioFormat::acidTempo, "96"}, {juce::WavAudioFormat::acidNumerator, "3"},
+      {juce::WavAudioFormat::acidDenominator, "4"}, {juce::WavAudioFormat::acidBeats, "6"},
+      {juce::WavAudioFormat::bwavTimeReference, juce::String((juce::int64)44100 * 3600)}};
+    std::unordered_map<juce::String, juce::String> bass{{juce::WavAudioFormat::bwavTimeReference, juce::String((juce::int64)48000 * 3602)}};
+    juce::Array<juce::File> fs{make("01 Drums.wav", 44100, 2, 3.0, drums), make("02 Bass.wav", 48000, 1, 2.0, bass), make("Keys 128 BPM.wav", 96000, 2, 1.0, {})};
+    if (name == "import") showImport(fs);
+    else {
+      std::vector<importer::FileInfo> infos; for (auto& f : fs) infos.push_back(importer::probe(f));
+      ui::ImportChoice ch; ch.dest = {-1, -1, 1}; ch.lineUp = true; ch.setTempo = true; ch.bpm = 96; ch.beatsPerBar = 3;
+      onImportDone = [this] {
+        auto* en = bridge_.engine(); juce::String o;
+        for (int t = 0; t < airdaw::kMaxTracks; ++t)
+          for (int i = 0; i < en->numTakes(t); ++i) {
+            auto* tk = en->takeAt(t, i);
+            o << t << " " << en->track(t).name << " stereo=" << (int)en->track(t).stereo.load() << " start=" << (juce::int64)tk->start
+              << " len=" << (int)tk->l.size() << " r=" << (int)tk->r.size() << " active=" << (int)(en->track(t).take.load() == tk) << "\n";
+          }
+        o << "bpm=" << en->metronome().bpm.load() << " bpb=" << en->metronome().beatsPerBar.load() << " sr=" << en->sampleRate() << "\n";
+        juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw-import.txt").replaceWithText(o);
+      };
+      startImport(infos, ch);
+    }
+  }
   if (name == "chain") {  // test hook: track 1's chain saved to a temp preset, loaded onto track 2 (old plugin replaced)
     e->setInsert(0, 0, "ToTape8"); e->setInsert(0, 1, "Galactic"); e->track(0).chainMix = 0.7f;
     e->setInsert(1, 3, "Density2");
@@ -1568,6 +1728,7 @@ void MainComponent::snapshotWhenDone(const juce::File& png, const juce::String& 
   if (midiWindow_ && midiWindow_->isVisible()) top = midiWindow_.get();
   if (settings_ && settings_->isVisible()) top = settings_.get();  // "settings" scenario: the Audio window
   if (exportWin_ && exportWin_->isVisible()) top = exportWin_.get();  // "exportdlg": the Export window
+  if (importWin_ && importWin_->isVisible()) top = importWin_.get();  // "import": the Import window
   auto img = top->createComponentSnapshot(top->getLocalBounds(), true, 1.f);
   png.deleteFile();
   juce::FileOutputStream out(png);

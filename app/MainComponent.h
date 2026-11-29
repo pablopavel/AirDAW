@@ -5,6 +5,8 @@
 #include "AutomationRecorder.h"
 #include "CloudBackup.h"
 #include "Export.h"
+#include "Import.h"
+#include "ui/ImportDialog.h"
 #include "ui/ExportDialog.h"
 #include "PluginWindow.h"
 #include "ui/AirLookAndFeel.h"
@@ -27,8 +29,8 @@
 
 // The AirDAW main window (layout and look from docs/airdaw-v4.html):
 // deck | song overview | insert panel (when open) | mixer | meter dock | footer.
-class MainComponent : public juce::Component, public juce::DragAndDropContainer, private juce::Timer, private juce::ChangeListener,
-                      private juce::KeyListener {
+class MainComponent : public juce::Component, public juce::DragAndDropContainer, public juce::FileDragAndDropTarget,
+                      private juce::Timer, private juce::ChangeListener, private juce::KeyListener {
  public:
   explicit MainComponent(bool snapshotMode = false);
   ~MainComponent() override;
@@ -97,6 +99,17 @@ class MainComponent : public juce::Component, public juce::DragAndDropContainer,
   void runScenario(const juce::String& name);
   void exportMix();  // the Export window, then chooseExportTarget, then startExport
   void chooseExportTarget(const exporter::Settings& s);
+  // Import audio files (Project menu, Ctrl+I, or drop them on the window): the Import window, then the conversion.
+  void importAudio();
+  void showImport(const juce::Array<juce::File>& files);
+  void startImport(std::vector<importer::FileInfo> files, const ui::ImportChoice& c);
+  int emptyTrack(const std::vector<int>& taken);  // a shown track with no takes and no plugins, or -1
+  std::unique_ptr<ui::ImportWindow> importWin_;
+  std::function<void()> onImportDone;  // test hook
+ public:
+  bool isInterestedInFileDrag(const juce::StringArray& files) override;
+  void filesDropped(const juce::StringArray& files, int, int) override;
+ private:
   void startExport(const exporter::Settings& s, const juce::File& mixFile, const juce::File& stemDir);
   std::unique_ptr<ui::ExportWindow> exportWin_;
   std::unique_ptr<exporter::Job> exportJob_;

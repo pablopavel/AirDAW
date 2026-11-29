@@ -35,6 +35,13 @@ newer (the workflow checks every Monday).
 - [ ] Track stems / bus stems (with and without the mix): one numbered file per playing track or bus in the stems folder; together they sound like the mix; "Master inserts on stems" off leaves the master's plugins out.
 - [ ] Cancel during an export removes its files; an export with a soloed track only has the soloed ones.
 
+## Import (Project > Import audio, Ctrl+I, or drop files on the window)
+- [ ] Import several stems: each lands on its own track (empty tracks first, then new ones), named after the file, stereo files on stereo tracks, all starting at 0:00 and in time with each other.
+- [ ] A file at another sample rate (e.g. 44.1 kHz into a 96 kHz project) plays at the right pitch and speed; the copy is in the project's audio folder.
+- [ ] Stems with Broadcast WAV time stamps (e.g. from Pro Tools / Logic / Reaper with time stamps on): "Line them up" keeps their offsets.
+- [ ] A loop with tempo info (ACID, e.g. from a sample pack) or "120 BPM" in its name: the Tempo option sets the project tempo (and time signature from ACID); unticked leaves it alone.
+- [ ] "New take on <track>" adds the file as a take on that track; "At the playhead" starts it there; Ctrl+Z undoes an import; Cancel during a long import leaves nothing behind.
+
 ## Automation (right-click a fader, trim, pan, chain mix or plugin knob)
 - [ ] Right-click > Record automation: a red ring appears on the control; play, move it, let go: it keeps writing its value until you press Stop, and the red dot appears.
 - [ ] Play it back: the control moves by itself and you hear the change; a second pass over part of it replaces only that stretch.
