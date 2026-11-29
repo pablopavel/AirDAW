@@ -140,6 +140,7 @@ MainComponent::MainComponent(bool snapshotMode) : snapshotMode_(snapshotMode) {
   cloudOn_ = !snapshotMode_ && props_->getBoolValue("cloud.on", false);
   cloudDir_ = juce::File(props_->getValue("cloud.dir"));
   lastCloud_ = cloudOn_ ? juce::String("No cloud copy yet this session") : juce::String("Cloud backup is off");
+  autoRec_.onChanged = [this] { repaint(); };
   cloud_.onDone = [sp = juce::Component::SafePointer<MainComponent>(this)](bool ok, juce::String msg) {
     if (!sp) return;
     const auto when = juce::Time::getCurrentTime().toString(false, true);
@@ -400,7 +401,15 @@ void MainComponent::transport(ui::TransportKeys::Key k) {
         note("Metronome on: " + juce::String(e->metronome().bpm.load(), 1) + " BPM (tempo, beats and count-in: Project > Audio settings)");
       break;
     case ui::TransportKeys::Loop:
-      if (tr.loopOut.load() <= tr.loopIn.load()) { note("Shift+drag on the overview to set a loop region"); break; }
+      if (tr.loopOut.load() <= tr.loopIn.load()) {  // no region yet: loop the whole song (4 bars when nothing is recorded)
+        auto end = airdaw::songEnd(*e);
+        const bool empty = end <= (juce::int64)(e->sampleRate() * 0.25);
+        if (empty) end = (juce::int64)(e->sampleRate() * 60.0 / juce::jmax(20.f, e->metronome().bpm.load()) * 4 * juce::jmax(1, e->metronome().beatsPerBar.load()));
+        tr.loopIn = 0; tr.loopOut = end; tr.loopOn = true;
+        note(empty ? "Loop on: 4 bars from the start (drag the markers on the overview to move them)"
+                   : "Loop on: the whole song (drag the markers on the overview to move them)");
+        break;
+      }
       tr.loopOn = !tr.loopOn.load();
       break;
     default: break;
@@ -625,6 +634,7 @@ void MainComponent::newSession() {
         airdaw::Engine blank(e->sampleRate());
         auto tmp = (juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw_blank.airdaw")).getFullPathName().toStdString();
         airdaw::saveSession(blank, tmp); airdaw::loadSession(*e, tmp);
+        autoRec_.disarmAll();
         ui::AppCtx::applyMetronomeDefaults(*e, *props_);  // your usual click, not the factory one
         undoReset();
         inserts_.close(); ctx_.viewTrack = -1; resetMeters();
@@ -715,6 +725,7 @@ void MainComponent::openSessionFile(const juce::File& f) {
   auto* e = bridge_.engine(); if (!e) return;
   auto r = airdaw::loadSession(*e, f.getFullPathName().toStdString());
   if (!r.ok) { note("OPEN FAILED: " + r.error); return; }
+  autoRec_.disarmAll();
   inserts_.close(); ctx_.viewTrack = -1; resetMeters();
   setSessionFile(f);
   restoreProjectReference(true);
@@ -740,7 +751,7 @@ void MainComponent::checkRecovery() {
         if (auto* e = bridge_.engine()) {
           auto res = airdaw::loadSession(*e, lf.getFullPathName().toStdString());
           note(res.ok ? "Recovered auto-save" : "RECOVERY FAILED: " + res.error);
-          if (res.ok) { restoreProjectReference(true); if (midi_) midi_->loadProjectMappings(); undoReset(); }
+          if (res.ok) { autoRec_.disarmAll(); restoreProjectReference(true); if (midi_) midi_->loadProjectMappings(); undoReset(); }
         }
       });
 }
@@ -1247,6 +1258,7 @@ void MainComponent::runScenario(const juce::String& nameIn) {
               << (item.subMenu ? " [" + juce::String(item.subMenu->getNumItems()) + " items]" : juce::String()) << "\n";
         }
         juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw-picker.txt").replaceWithText(out);
+        box->getProperties().set("inline", true);
         box->showPopup();
       }
     });
@@ -1340,6 +1352,43 @@ void MainComponent::runScenario(const juce::String& nameIn) {
   if (name == "plugins") togglePluginsPanel();
   if (name == "plugins-check") { togglePluginsPanel(); pluginsPanel_.check(); }  // test hook: a real check against GitHub
   if (name == "settings") showAudioSettings();
+  if (name == "automation") {  // test hook: dots on automated controls (fader, pan turned off = dim, plugin knob, chain mix), a ring on an armed trim
+    inserts_.show(0, 0);
+    using AP = airdaw::AutoParam;
+    airdaw::Automation a;
+    auto lane = [&](int ch, AP w, float v, bool on, const airdaw::InsertProcessor* fx = nullptr, int p = -1) {
+      airdaw::AutoLane l; l.channelId = ch; l.what = w; l.on = on; l.fx = fx; l.param = p;
+      l.points = {{0, v}, {(juce::int64)e->sampleRate() * 4, v}}; a.lanes.push_back(l);
+    };
+    lane(0, AP::Gain, -6.f, true); lane(1, AP::Pan, -0.5f, false); lane(4, AP::Gain, 2.f, true); lane(200, AP::Gain, -1.f, true);
+    lane(0, AP::ChainMix, 0.8f, true);
+    if (auto* fx = e->insertAt(0, 0)) lane(0, AP::Insert, 0.3f, true, fx, 0);
+    e->setAutomation(a);
+    autoRec_.arm({2, (int)AP::Trim}); autoRec_.arm({4, (int)AP::Gain});
+  }
+  if (name == "autorec" || name == "autorec-midi") {  // test hook: Latch on track 4's fader while playing (-midi: moved from a controller); the lane goes to %TEMP%/airdaw-autorec.txt
+    using AP = airdaw::AutoParam;
+    const bool viaMidi = name == "autorec-midi";
+    autoRec_.arm({3, (int)AP::Gain});
+    e->track(3).gainDb = -12.f; e->transport().seek(0); e->transport().play();
+    juce::Component::SafePointer<MainComponent> sp(this);
+    juce::Timer::callAfterDelay(150, [sp, viaMidi] { if (sp) if (auto* en = sp->bridge_.engine()) { if (sp->midi_ && viaMidi) sp->midi_->setValue("ch.3.fader", ui::vOf(-10.f) / 100.f); else { en->track(3).gainDb = -10.f; sp->autoRec_.touched({3, (int)AP::Gain}); } } });
+    juce::Timer::callAfterDelay(350, [sp, viaMidi] { if (sp) if (auto* en = sp->bridge_.engine()) { if (sp->midi_ && viaMidi) sp->midi_->setValue("ch.3.fader", ui::vOf(-3.f) / 100.f); else en->track(3).gainDb = -3.f; } });
+    juce::Timer::callAfterDelay(550, [sp] { if (sp) if (auto* en = sp->bridge_.engine()) en->transport().stop(); });
+    juce::Timer::callAfterDelay(650, [sp] {
+      if (!sp) return; auto* en = sp->bridge_.engine(); if (!en) return;
+      juce::String out;
+      if (auto* l = en->automation().find(3, AP::Gain)) { out << "on=" << (int)l->on << " points=" << (int)l->points.size() << "\n"; for (auto& p : l->points) out << p.t << " " << p.v << "\n"; }
+      else out << "no lane\n";
+      en->transport().seek(0); en->track(3).gainDb = 0.f; en->transport().play();  // plays back: the fader should follow
+      juce::Timer::callAfterDelay(400, [sp, out] {
+        if (!sp) return; auto* en2 = sp->bridge_.engine(); if (!en2) return;
+        juce::String o = out; o << "playback gainDb at " << (juce::int64)en2->transport().pos.load() << " = " << en2->track(3).gainDb.load() << "\n";
+        en2->transport().stop();
+        juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw-autorec.txt").replaceWithText(o);
+      });
+    });
+  }
   if (name == "chain") {  // test hook: track 1's chain saved to a temp preset, loaded onto track 2 (old plugin replaced)
     e->setInsert(0, 0, "ToTape8"); e->setInsert(0, 1, "Galactic"); e->track(0).chainMix = 0.7f;
     e->setInsert(1, 3, "Density2");
@@ -1519,8 +1568,6 @@ void MainComponent::snapshotWhenDone(const juce::File& png, const juce::String& 
   if (midiWindow_ && midiWindow_->isVisible()) top = midiWindow_.get();
   if (settings_ && settings_->isVisible()) top = settings_.get();  // "settings" scenario: the Audio window
   if (exportWin_ && exportWin_->isVisible()) top = exportWin_.get();  // "exportdlg": the Export window
-  if (scenario == "picker")  // the newest desktop window: the open menu
-    if (auto* m = juce::Desktop::getInstance().getComponent(juce::Desktop::getInstance().getNumComponents() - 1); m && m != top) top = m;  // "midimap" scenario: the mappings window
   auto img = top->createComponentSnapshot(top->getLocalBounds(), true, 1.f);
   png.deleteFile();
   juce::FileOutputStream out(png);

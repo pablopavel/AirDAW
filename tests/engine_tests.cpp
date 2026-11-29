@@ -815,6 +815,57 @@ static void testInputMix() {
   std::printf("input mix: two inputs averaged on a mono track, off = first input only\n");
 }
 
+static void testAutomation() {
+  AutoLane l; l.points = {{100, 0.f}, {200, 1.f}};
+  CHECK(l.valueAt(0) == 0.f && std::fabs(l.valueAt(150) - 0.5f) < 1e-6f && l.valueAt(999) == 1.f, "auto: held before / after, linear between");
+  // a pass in the middle keeps the old curve outside it
+  AutoLane m; m.points = {{0, 0.f}, {1000, 1.f}};
+  mergeAutomationPass(m, 400, 600, {{400, 0.9f}, {600, 0.9f}});
+  CHECK(std::fabs(m.valueAt(200) - 0.2f) < 1e-3f && std::fabs(m.valueAt(500) - 0.9f) < 1e-6f && std::fabs(m.valueAt(800) - 0.8f) < 1e-3f,
+        "auto: pass replaces only its range (%f %f %f)", m.valueAt(200), m.valueAt(500), m.valueAt(800));
+  AutoLane f; mergeAutomationPass(f, 50, 90, {{50, 0.3f}, {90, 0.7f}});
+  CHECK(f.points.size() == 2 && f.valueAt(1000) == 0.7f, "auto: first pass on an empty lane");
+  // playback: the engine moves the control while playing, not while stopped
+  Engine e(SR);
+  { Automation a; AutoLane g; g.channelId = 3; g.what = AutoParam::Gain; g.points = {{0, -20.f}, {(int64_t)SR, 0.f}};
+    a.lanes.push_back(g); e.setAutomation(a); }
+  std::vector<float> o(2 * 512); float* op[2] = {o.data(), o.data() + 512};
+  e.track(3).gainDb = 5.f;
+  e.process(nullptr, 0, op, 2, 512);
+  CHECK(e.track(3).gainDb.load() == 5.f, "auto: stopped, the control is left alone");
+  e.transport().seek((int64_t)(SR / 2)); e.transport().play();
+  e.process(nullptr, 0, op, 2, 512);
+  CHECK(std::fabs(e.track(3).gainDb.load() - (-10.f)) < 0.1f, "auto: playing, the fader follows the lane (%f)", e.track(3).gainDb.load());
+  { Automation a = e.automation(); a.lanes[0].on = false; e.setAutomation(a); e.track(3).gainDb = 2.f;
+    e.process(nullptr, 0, op, 2, 512);
+    CHECK(e.track(3).gainDb.load() == 2.f, "auto: a lane turned off does not play"); }
+  // plugin lanes follow the plugin when the chain is reordered, and go with it
+  e.setInsert(5, 0, "ToTape8"); e.setInsert(5, 1, "Galactic");
+  auto* gal = e.insertAt(5, 1);
+  { Automation a = e.automation(); AutoLane p; p.channelId = 5; p.what = AutoParam::Insert; p.fx = gal; p.param = 0; p.points = {{0, 0.25f}};
+    a.lanes.push_back(p); e.setAutomation(a); }
+  e.moveInsert(5, 1, 0);
+  e.process(nullptr, 0, op, 2, 512);
+  CHECK(std::fabs(gal->getParam(0) - 0.25f) < 1e-6f, "auto: plugin parameter follows the lane after a reorder");
+  // saved and loaded with the session (plugin lanes by slot)
+  const auto path = tmpDir() + "/auto.airdaw";
+  CHECK(saveSession(e, path).ok, "auto: save");
+  Engine e2(SR); CHECK(loadSession(e2, path).ok, "auto: load");
+  const auto* lg = e2.automation().find(3, AutoParam::Gain);
+  const auto* lp = e2.automation().find(5, AutoParam::Insert, e2.insertAt(5, 0), 0);
+  CHECK(lg && !lg->on && lg->points.size() == 2 && lp && lp->points.size() == 1, "auto: lanes come back (gain off, plugin on the moved Galactic)");
+  // undo: values automation moves are not undo steps
+  e.transport().seek(0); e.process(nullptr, 0, op, 2, 512);
+  { Automation a = e.automation(); a.lanes[0].on = true; e.setAutomation(a); }
+  e.process(nullptr, 0, op, 2, 512); const auto u1 = undoState(e);
+  e.transport().seek((int64_t)(SR * 0.75)); e.process(nullptr, 0, op, 2, 512);
+  CHECK(undoState(e) == u1, "auto: playback does not make undo steps");
+  e.setInsert(5, 0, "");  // removing the plugin drops its lanes
+  CHECK(!e.automation().find(5, AutoParam::Insert, gal, 0), "auto: a removed plugin's lanes go");
+  e.transport().stop();
+  std::printf("automation: lane values, passes, playback, plugin lanes, save / load, undo\n");
+}
+
 int main() {
   // 1. Registry
   auto fx = listEffects();
@@ -920,6 +971,7 @@ int main() {
   testTakeLists();
   testChainPreset();
   testResampler();
+  testAutomation();
   testInputMix();
   testUndoState();
   testMonitoringAndLayering();

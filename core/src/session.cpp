@@ -73,6 +73,52 @@ static JVal channelJVal(Engine& e, int id, const std::string& baseDir) {
   return j;
 }
 
+// Automation lanes: [{"ch", "what", "slot" (plugins), "param", "on", "points": [t, v, t, v, ...]}]. A plugin lane names
+// the plugin's slot as it is now.
+static JVal automationJVal(Engine& e) {
+  JVal arr = JVal::arr();
+  for (auto& l : e.automation().lanes) {
+    if (l.points.empty()) continue;
+    int slot = -1;
+    if (l.what == AutoParam::Insert) {
+      for (int s = 0; s < kMaxInserts; ++s) if (e.insertAt(l.channelId, s) == l.fx) { slot = s; break; }
+      if (slot < 0) continue;
+    }
+    JVal q = JVal::obj();
+    q.set("ch", JVal::num(l.channelId)).set("what", JVal::num((int)l.what));
+    if (slot >= 0) q.set("slot", JVal::num(slot)).set("param", JVal::num(l.param));
+    q.set("on", JVal::boolean(l.on));
+    JVal pts = JVal::arr();
+    for (auto& p : l.points) { pts.push(JVal::num((double)p.t)); pts.push(JVal::num(std::max(p.v, -1000.f))); }
+    q.set("points", pts);
+    arr.push(q);
+  }
+  return arr;
+}
+
+static Automation automationFrom(Engine& e, const JVal* arr) {
+  Automation a;
+  if (!arr) return a;
+  for (auto& q : arr->a) {
+    AutoLane l;
+    l.channelId = (int)q.num("ch", -1);
+    const int w = (int)q.num("what", -1);
+    if (w < 0 || w > (int)AutoParam::Insert) continue;
+    if (!(l.channelId >= 0 && l.channelId < kMaxTracks) && !(l.channelId >= 100 && l.channelId < 100 + kNumBuses) && l.channelId != 200) continue;
+    l.what = (AutoParam)w;
+    if (l.what == AutoParam::Insert) {
+      l.fx = e.insertAt(l.channelId, (int)q.num("slot", -1)); l.param = (int)q.num("param", -1);
+      if (!l.fx || l.param < 0 || l.param >= l.fx->numParams()) continue;
+    }
+    l.on = q.flag("on", true);
+    if (auto* pts = q.get("points"))
+      for (size_t i = 0; i + 1 < pts->a.size(); i += 2) l.points.push_back({(int64_t)pts->a[i].n, (float)pts->a[i + 1].n});
+    std::stable_sort(l.points.begin(), l.points.end(), [](const AutoPoint& x, const AutoPoint& y) { return x.t < y.t; });
+    if (!l.points.empty()) a.lanes.push_back(std::move(l));
+  }
+  return a;
+}
+
 static JVal sessionJVal(Engine& e, const std::string& baseDir) {
   JVal root = JVal::obj();
   root.set("format", JVal::str("airdaw-session")).set("version", JVal::num(1)).set("sampleRate", JVal::num(e.sampleRate()));
@@ -100,6 +146,7 @@ static JVal sessionJVal(Engine& e, const std::string& baseDir) {
   JVal chs = JVal::arr();
   for (int id : allIds()) chs.push(channelJVal(e, id, baseDir));
   root.set("channels", chs);
+  root.set("automation", automationJVal(e));
   return root;
 }
 
@@ -219,6 +266,7 @@ SessionResult loadSession(Engine& e, const std::string& path) {
     if (!(id >= 0 && id < kMaxTracks) && !(id >= 100 && id < 100 + kNumBuses) && id != 200) continue;
     applyChannel(e, id, j, baseDir, r.warnings);
   }
+  e.setAutomation(automationFrom(e, root.get("automation")));  // after the plugins: plugin lanes refer to them
   r.ok = true; return r;
 }
 
@@ -276,6 +324,27 @@ SessionResult chainFromJson(Engine& e, int id, const std::string& json, int keep
 // ---------------------------------------------------------------- undo
 std::string undoState(Engine& e) {
   JVal root = sessionJVal(e, {});
+  // Values that automation moves while the song plays are not undo steps: they are taken as the lane's first value.
+  auto chanJ = [&](int id) -> JVal* {
+    for (auto& [k, v] : root.o) if (k == "channels") for (auto& ch : v.a) if ((int)ch.num("id", -1) == id) return &ch;
+    return nullptr;
+  };
+  for (auto& l : e.automation().lanes) {
+    if (!l.on || l.points.empty()) continue;
+    JVal* cj = chanJ(l.channelId); if (!cj) continue;
+    const double v = std::max(l.points.front().v, -1000.f);
+    if (l.what == AutoParam::Insert) {
+      int slot = -1; for (int s = 0; s < kMaxInserts; ++s) if (e.insertAt(l.channelId, s) == l.fx) { slot = s; break; }
+      for (auto& [k, ins] : cj->o)
+        if (k == "inserts")
+          for (auto& f : ins.a)
+            if ((int)f.num("slot", -1) == slot)
+              for (auto& [fk, ps] : f.o) if (fk == "params" && l.param >= 0 && l.param < (int)ps.a.size()) ps.a[(size_t)l.param].n = v;
+      continue;
+    }
+    const char* key = l.what == AutoParam::Gain ? "gainDb" : l.what == AutoParam::Trim ? "trimDb" : l.what == AutoParam::Pan ? "pan" : "chainMix";
+    for (auto& [k, x] : cj->o) if (k == key) x.n = v;
+  }
   for (auto& [k, v] : root.o)
     if (k == "transport") { auto& o = v.o; o.erase(std::remove_if(o.begin(), o.end(), [](auto& p) { return p.first == "pos"; }), o.end()); }
     else if (k == "channels")
@@ -375,6 +444,11 @@ std::vector<std::string> applyUndoState(Engine& e, const std::string& target, co
       const std::string nm = tj.text("name", cj ? cj->text("name") : std::string());
       what.push_back(nm.empty() ? "a channel" : nm);
     }
+  // Automation last (plugin lanes refer to the plugins); also when only plugins changed, since a plugin made again
+  // has lost its lanes.
+  const bool autoDiff = dumpOf(T.get("automation")) != dumpOf(C.get("automation"));
+  if (autoDiff || !what.empty()) e.setAutomation(automationFrom(e, T.get("automation")));
+  if (autoDiff) what.push_back("automation");
   return what;
 }
 

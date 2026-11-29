@@ -47,6 +47,8 @@ class MixKnob : public DragControl, public juce::SettableTooltipClient {
  public:
   MixKnob() { setRange(0.f, 100.f, 100.f); pixelsForRange = 160.f; wheelStep = 5.f; }
   void paint(juce::Graphics&) override;
+ protected:
+  juce::Point<float> autoDotCentre() const override;
 };
 
 class InsertPanel : public juce::Component {

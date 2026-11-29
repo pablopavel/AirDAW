@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "airdaw/automation.h"
 #include "airdaw/fx_host.h"
 #include "airdaw/insert.h"
 #include "airdaw/spsc.h"
@@ -200,6 +201,13 @@ class Engine {
   bool trackFrameAt(int track, int64_t p, float& l, float& r) const;
   int64_t trackEnd(int track) const;  // end of everything the track plays (0 = nothing)
 
+  // --- automation (UI thread) ---
+  // Publishes a new set of lanes (it replaces the old set). While the transport plays, the audio thread sets each lane's
+  // control (the channel's gainDb / trimDb / pan / chainMix atomics, or the plugin's parameter) to the lane's value,
+  // so the UI controls follow it. Lanes on a plugin follow that instance; removing the plugin drops its lanes.
+  void setAutomation(Automation a);
+  const Automation& automation() const { return *autoUi_; }  // what was last published
+
   // App-side per-project data (a JSON object as text; UI thread only). Sessions save it under "app" and restore it
   // on load ("" when the session predates it). The engine never reads it.
   std::string appData;
@@ -240,6 +248,8 @@ class Engine {
   struct Cmd { int channelId; int slot; InsertProcessor* fx; int from = 0, to = 0; };
   struct SegCtx;
   void processTrack(int ti, const SegCtx& c);
+  bool applyAutomation(int64_t pos);  // audio thread; false: no lanes
+  void dropInsertLanes(const InsertProcessor* fx);  // UI thread
   void processBus(int bi, int n, bool anyBusSolo);
   Channel* resolve(int id);
   void applyCommands();
@@ -291,6 +301,12 @@ class Engine {
   // Per channel (tracks, buses, master): dry L/R for the wet / dry, a parallel group's input L/R and its sum L/R.
   std::array<std::array<std::vector<float>, 6>, kMaxTracks + kNumBuses + 1> chainBuf_;
   std::array<char, kMaxTracks> trackLive_{};
+  // Automation: the published set (audio thread reads), what the UI last published, and older sets waiting to be freed.
+  // The audio thread marks the set it is reading in autoHazard_, so the UI frees only sets nobody can still be reading.
+  std::atomic<const Automation*> auto_{nullptr};
+  std::atomic<const Automation*> autoHazard_{nullptr};
+  std::unique_ptr<Automation> autoUi_ = std::make_unique<Automation>();
+  std::vector<std::unique_ptr<Automation>> autoRetired_;
   WorkPool pool_;
 };
 

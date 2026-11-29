@@ -63,12 +63,39 @@ void DragControl::setValue(float v, bool notify) {
   if (v == v_) return;
   v_ = v; repaint();
   if (notify && onChange) onChange(v_);
+  if (notify && autoHooks && autoTarget.valid()) autoHooks->touched(autoTarget);
 }
-void DragControl::mouseDown(const juce::MouseEvent&) { dragStart_ = v_; }
+void DragControl::mouseDown(const juce::MouseEvent& e) {
+  dragStart_ = v_;
+  menuDown_ = e.mods.isPopupMenu() && autoHooks && autoTarget.valid();
+  if (menuDown_) autoHooks->menu(*this);
+}
+void DragControl::paintOverChildren(juce::Graphics& g) {
+  if (!autoHooks || !autoTarget.valid()) return;
+  const int s = autoHooks->state(autoTarget);
+  if (!(s & (AutoHooks::HasData | AutoHooks::Armed))) return;
+  const auto c = autoDotCentre();
+  const juce::Colour red(0xffff3b30);
+  if (s & AutoHooks::HasData) {  // a small red dot (dim while the automation is turned off)
+    const bool on = (s & AutoHooks::On) != 0;
+    if (on) { g.setColour(red.withAlpha(0.35f)); g.fillEllipse(juce::Rectangle<float>(11.f, 11.f).withCentre(c)); }
+    g.setColour(on ? red : red.withAlpha(0.4f)); g.fillEllipse(juce::Rectangle<float>(6.f, 6.f).withCentre(c));
+  }
+  if (s & AutoHooks::Armed) { g.setColour(red); g.drawEllipse(juce::Rectangle<float>(12.f, 12.f).withCentre(c), 1.4f); }  // armed: a ring
+}
 void DragControl::mouseDrag(const juce::MouseEvent& e) {
+  if (menuDown_) return;
   const float d = horizontal ? (float)e.getDistanceFromDragStartX() : (float)-e.getDistanceFromDragStartY();
   const float fine = e.mods.isShiftDown() ? 0.25f : 1.f;
   setValue(dragStart_ + d / pixelsForRange * (max_ - min_) * fine, true);
+}
+juce::Point<float> GainKnob::autoDotCentre() const {
+  auto r = getLocalBounds().toFloat(); const float ks = juce::jmin(32.f, r.getHeight() - 6.f);
+  return {r.getX() + 8.f + ks / 2.f, r.getCentreY()};
+}
+juce::Point<float> PanSlider::autoDotCentre() const {
+  auto r = getLocalBounds().toFloat();
+  return {juce::jmap(v_, -1.f, 1.f, r.getX() + 7.5f, r.getRight() - 7.5f), r.getCentreY()};
 }
 void DragControl::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& w) {
   const float dy = std::abs(w.deltaY) > std::abs(w.deltaX) ? w.deltaY : -w.deltaX;
@@ -159,6 +186,11 @@ juce::Rectangle<float> FaderBlock::trackArea() const {
 juce::Rectangle<int> FaderBlock::cornerArea() const {
   const auto a = trackArea();
   return juce::Rectangle<float>(0.f, a.getBottom() - 19.f, a.getX() + kScaleW, 17.f).toNearestInt();
+}
+
+juce::Point<float> FaderBlock::autoDotCentre() const {
+  const auto a = trackArea(); const float H = a.getHeight();
+  return {a.getX() + kScaleW + kGap + kFaderW / 2.f, a.getBottom() - 22.f - (H - 44.f) * v_ / 100.f};
 }
 
 void FaderBlock::mouseDown(const juce::MouseEvent& e) {

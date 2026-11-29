@@ -68,18 +68,39 @@ class Divider : public juce::Component, public juce::SettableTooltipClient, priv
   int start_ = 0, pending_ = 0;
 };
 
+// Automation of a control: which lane it writes (what: airdaw::AutoParam as int; plugin knobs also name their slot and
+// parameter). The app installs DragControl::autoHooks; a control with a valid target gets the right-click menu and a
+// red dot while it has automation.
+class DragControl;
+struct AutoTarget {
+  int ch = -1, what = 0, slot = -1, param = -1;
+  bool valid() const { return ch >= 0; }
+};
+struct AutoHooks {
+  enum { HasData = 1, On = 2, Armed = 4 };
+  virtual ~AutoHooks() = default;
+  virtual int state(const AutoTarget&) = 0;       // HasData | On | Armed
+  virtual void menu(DragControl&) = 0;            // right-click
+  virtual void touched(const AutoTarget&) = 0;    // the user moved it
+};
+
 // Base for drag/wheel/double-click value controls. Value range [min,max], `def` on double-click.
 class DragControl : public juce::Component {
  public:
+  AutoTarget autoTarget;
+  static inline AutoHooks* autoHooks = nullptr;
+  void paintOverChildren(juce::Graphics&) override;  // the automation dot
   void setRange(float mn, float mx, float def) { min_ = mn; max_ = mx; def_ = def; }
   void setValue(float v, bool notify = false);
   float value() const { return v_; }
   std::function<void(float)> onChange;
   void mouseDown(const juce::MouseEvent&) override;
   void mouseDrag(const juce::MouseEvent&) override;
-  void mouseDoubleClick(const juce::MouseEvent&) override { setValue(def_, true); }
+  void mouseDoubleClick(const juce::MouseEvent& e) override { if (!e.mods.isPopupMenu()) setValue(def_, true); }
   void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
  protected:
+  virtual juce::Point<float> autoDotCentre() const { return getLocalBounds().toFloat().getCentre(); }
+  bool menuDown_ = false;  // this press opened the automation menu: no drag
   float pixelsForRange = 150.f;  // vertical drag distance for the full range
   bool horizontal = false;
   float wheelStep = 0.f;         // 0 = range / 40
@@ -91,6 +112,8 @@ class GainKnob : public DragControl {
  public:
   GainKnob() { setRange(-24.f, 24.f, 0.f); pixelsForRange = 144.f; wheelStep = 0.5f; }
   void paint(juce::Graphics&) override;
+ protected:
+  juce::Point<float> autoDotCentre() const override;
 };
 
 // Pan: thin track with a centre tick and a glowing round thumb. -1..1.
@@ -102,6 +125,8 @@ class PanSlider : public DragControl {
   static constexpr int kGlowPad = 9;  // fits the glow up to the Max setting
   bool hitTest(int, int y) override { return y >= kGlowPad && y < getHeight() - kGlowPad; }
   void paint(juce::Graphics&) override;
+ protected:
+  juce::Point<float> autoDotCentre() const override;
 };
 
 // Fader + dB scale + two-column ladder meter + dB readout. Heights follow the component height.
@@ -116,6 +141,8 @@ class FaderBlock : public DragControl {
   void mouseDown(const juce::MouseEvent&) override;
   // Free corner at the bottom left, under the dB scale (where a strip puts its polarity button).
   juce::Rectangle<int> cornerArea() const;
+ protected:
+  juce::Point<float> autoDotCentre() const override;
  private:
   juce::Rectangle<float> trackArea() const;
   float mL_ = 0.f, mR_ = 0.f;
@@ -131,6 +158,8 @@ class PluginKnob : public DragControl {
   int rackCap = -1;
   juce::Colour ink, inkDim;
   void paint(juce::Graphics&) override;
+ protected:
+  juce::Point<float> autoDotCentre() const override { return {getLocalBounds().toFloat().getCentreX(), 31.f}; }
 };
 
 // Cream VU meter face with a needle (mockup .vu). level 0..1 maps -20..+3 VU.

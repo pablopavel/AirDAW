@@ -26,6 +26,9 @@ Runs on Windows 11 with ASIO (tested with a Black Lion Revolution 2x2 at 96 kHz 
   gain, mute, solo, polarity; click-free ramps; lock-free insert changes; multi-core processing with bit-identical
   output for any thread count; metronome (never recorded) with count-in, tap tempo, seven click sounds and a
   tempo map (tempo / time-signature changes by bar, edited on a bar ruler or as a list).
+  **Automation** of faders, trim, pan, chain mix and every plugin knob: right-click a control > Record automation, then
+  move it while the song plays (Latch: it keeps writing until you stop); the engine plays the lanes back every 256
+  samples, exports include them, and a red dot marks a control that has automation.
 - **Recording:** lock-free disk writer (32-bit float WAV), punch in/out, loop passes as separate takes, input monitoring on
   armed tracks. Takes bar: keep / delete unkept, and **comping** (pick a take per loop region, adjustable crossfades,
   outside the regions the track's take or silence; double-click a take to bring back its loop region).

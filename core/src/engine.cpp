@@ -27,6 +27,49 @@ Engine::Engine(double sampleRate) : sr_(sampleRate) {
 
 Engine::~Engine() = default;
 
+// ---------------------------------------------------------------- automation
+void Engine::setAutomation(Automation a) {
+  auto fresh = std::make_unique<Automation>(std::move(a));
+  auto_.store(fresh.get());
+  autoRetired_.push_back(std::move(autoUi_));
+  autoUi_ = std::move(fresh);
+  const Automation* busy = autoHazard_.load();
+  autoRetired_.erase(std::remove_if(autoRetired_.begin(), autoRetired_.end(), [busy](const auto& p) { return p.get() != busy; }),
+                     autoRetired_.end());
+}
+
+void Engine::dropInsertLanes(const InsertProcessor* fx) {
+  if (!fx) return;
+  bool any = false; for (auto& l : autoUi_->lanes) any |= l.what == AutoParam::Insert && l.fx == fx;
+  if (!any) return;
+  Automation a = *autoUi_;
+  a.lanes.erase(std::remove_if(a.lanes.begin(), a.lanes.end(), [fx](const AutoLane& l) { return l.what == AutoParam::Insert && l.fx == fx; }),
+                a.lanes.end());
+  setAutomation(std::move(a));
+}
+
+bool Engine::applyAutomation(int64_t pos) {
+  const Automation* a;
+  do { a = auto_.load(); autoHazard_.store(a); } while (a != auto_.load());
+  if (!a || a->lanes.empty()) return false;
+  for (auto& l : a->lanes) {
+    if (!l.on || l.writing || l.points.empty()) continue;
+    Channel* ch = resolve(l.channelId); if (!ch) continue;
+    const float v = l.valueAt(pos);
+    switch (l.what) {
+      case AutoParam::Gain: ch->gainDb.store(v, std::memory_order_relaxed); break;
+      case AutoParam::Trim: ch->trimDb.store(v, std::memory_order_relaxed); break;
+      case AutoParam::Pan: ch->pan.store(std::clamp(v, -1.f, 1.f), std::memory_order_relaxed); break;
+      case AutoParam::ChainMix: ch->chainMix.store(std::clamp(v, 0.f, 1.f), std::memory_order_relaxed); break;
+      case AutoParam::Insert:
+        for (auto* f : ch->insert)
+          if (f && f == l.fx) { if (std::abs(f->getParam(l.param) - v) > 1e-6f) f->setParam(l.param, std::clamp(v, 0.f, 1.f)); break; }
+        break;
+    }
+  }
+  return true;
+}
+
 void Engine::startRecording(const std::string& folder) {
   std::vector<std::string> names;
   for (auto& t : tracks_) names.push_back(t.name);
@@ -369,7 +412,7 @@ bool Engine::setInsertProcessor(int channelId, int slot, std::unique_ptr<InsertP
   auto& own = owned_[ownedIndex(channelId)][slot];
   InsertProcessor* raw = fresh.get();
   if (!toAudio_.push({channelId, slot, raw})) return false;  // queue full: nothing changed
-  if (own) retiring_.push_back(std::move(own));
+  if (own) { dropInsertLanes(own.get()); retiring_.push_back(std::move(own)); }
   own = std::move(fresh);
   return true;
 }
@@ -602,6 +645,7 @@ void Engine::process(const float* const* in, int nIn, float* const* out, int nOu
     const bool loopActive = tr.loopOn.load() && loopOut > loopIn;
     const int64_t pIn = tr.punchIn.load(), pOut = tr.punchOut.load();
     int n = std::min(kMaxBlock, total - done);
+    if (c.playing && applyAutomation(c.pos)) n = std::min(n, 256);  // automation: re-applied every 256 samples at most
     // Count-in: tracks only monitor live input, nothing records, the position is held. The segment is
     // cut where the count-in ends so recording starts on the exact sample.
     int64_t ciLeft = c.playing ? tr.countInLeft.load() : 0;

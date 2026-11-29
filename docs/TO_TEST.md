@@ -35,6 +35,19 @@ newer (the workflow checks every Monday).
 - [ ] Track stems / bus stems (with and without the mix): one numbered file per playing track or bus in the stems folder; together they sound like the mix; "Master inserts on stems" off leaves the master's plugins out.
 - [ ] Cancel during an export removes its files; an export with a soloed track only has the soloed ones.
 
+## Automation (right-click a fader, trim, pan, chain mix or plugin knob)
+- [ ] Right-click > Record automation: a red ring appears on the control; play, move it, let go: it keeps writing its value until you press Stop, and the red dot appears.
+- [ ] Play it back: the control moves by itself and you hear the change; a second pass over part of it replaces only that stretch.
+- [ ] Automation on (untick): the dot dims and the control stays where you put it; Clear automation removes the dot and the lane.
+- [ ] Plugin knobs: automation follows the plugin when you drag it to another slot; removing the plugin removes its automation.
+- [ ] With the loop on, each pass round the loop rewrites the loop region; recording stays armed after Stop until you untick Record automation.
+- [ ] MIDI Learn: an armed control moved from the MIDI controller records automation too (fader, pan, trim, chain mix, plugin knobs).
+- [ ] Save, close and reopen: the automation and dots come back; an export includes the automated moves; Ctrl+Z undoes a recorded pass.
+
+## Loop and plugin picker
+- [ ] With no loop region, the Loop button sets one over the whole song (4 bars in an empty project) and turns the loop on.
+- [ ] The plugin picker (+ Load into slot): categories open as soon as the mouse is over them, no lag; typing searches all plugins; Enter loads the first match; Esc closes.
+
 ## Chain presets
 - [ ] Insert panel → Chain presets → Save this chain as a preset: a track's plugins (with their settings, bypass, parallel and chain mix) are saved under a name.
 - [ ] Chain presets → load it onto another track or bus: its old plugins are replaced, the chain sounds the same, and Ctrl+Z undoes it.

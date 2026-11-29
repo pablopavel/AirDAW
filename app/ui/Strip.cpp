@@ -118,6 +118,9 @@ Strip::Strip(AppCtx& ctx, int id) : ctx_(ctx), id_(id) {
   m_.onClick = [this] { if (auto* e = ctx_.engine()) if (auto* c = channelOf(*e, id_)) c->mute = !c->mute.load(); };
   s_.onClick = [this] { if (auto* e = ctx_.engine()) if (auto* c = channelOf(*e, id_)) c->solo = !c->solo.load(); };
   addAndMakeVisible(gain_);
+  gain_.autoTarget = {id_, (int)airdaw::AutoParam::Trim};
+  pan_.autoTarget = {id_, (int)airdaw::AutoParam::Pan};
+  fader_.autoTarget = {id_, (int)airdaw::AutoParam::Gain};
   gain_.onChange = [this](float v) { if (auto* e = ctx_.engine()) if (auto* c = channelOf(*e, id_)) c->trimDb = v; };
   ins_.summary = true; ins_.channelId = id;
   ins_.onClick = [this] { ctx_.showInserts(id_, -1); };
@@ -288,6 +291,7 @@ MasterStrip::MasterStrip(AppCtx& ctx) : ctx_(ctx) {
   auto reset = [this] { clipped_ = false; if (onResetLoudness) onResetLoudness(); };
   li_.onClick = reset; tp_.onClick = reset; clip_.onClick = reset;
   fader_.onChange = [this](float v) { if (auto* e = ctx_.engine()) e->master().gainDb = juce::jmax(-200.f, dbOf(v)); };
+  fader_.autoTarget = {200, (int)airdaw::AutoParam::Gain};
   tagMidi(fader_, "ch.200.fader");
 }
 

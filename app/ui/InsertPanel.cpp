@@ -3,6 +3,7 @@
 #include "PluginsPanel.h"
 #include "airdaw/fx_host.h"
 #include "airdaw/session.h"
+#include <set>
 
 namespace ui {
 
@@ -239,6 +240,7 @@ class ClassicCard : public InsertCard {
       k->setRange(0.f, 1.f, fx->params()[(size_t)i].defaultValue);
       k->onChange = [this, i](float v) { if (auto* f = fxNow()) f->setParam(i, v); };
       tagMidi(*k, "fx." + juce::String(p_.ch_) + "." + juce::String(slot_) + "." + juce::String(i));
+      k->autoTarget = {p_.ch_, (int)airdaw::AutoParam::Insert, slot_, i};
       addAndMakeVisible(*k); knobs_.push_back(std::move(k));
     }
     def_.setTooltip("Reset every knob to the plugin's default");
@@ -466,6 +468,7 @@ class RackCard : public InsertCard {
       k->setRange(0.f, 1.f, fx->params()[(size_t)i].defaultValue);
       k->onChange = [this, i](float v) { if (auto* f = fxNow()) f->setParam(i, v); };
       tagMidi(*k, "fx." + juce::String(p_.ch_) + "." + juce::String(slot_) + "." + juce::String(i));
+      k->autoTarget = {p_.ch_, (int)airdaw::AutoParam::Insert, slot_, i};
       addAndMakeVisible(*k); knobs_.push_back(std::move(k));
     }
     sync();
@@ -664,6 +667,134 @@ class RackCard : public InsertCard {
   juce::Image plate_; juce::Point<int> plateSize_; float plateScale_ = 0.f;
 };
 
+// ---------------- plugin picker ----------------
+// Categories on the left open as soon as the pointer is over them (a popup menu's submenus wait and guess where the
+// pointer is heading, which feels sticky); the plugins of the one under the pointer show on the right. Typing searches
+// every plugin.
+namespace {
+struct PickGroup { juce::String name; std::vector<std::pair<int, juce::String>> items; };
+
+class PickRows : public juce::Component {
+ public:
+  static constexpr int kH = 22;
+  juce::StringArray rows; juce::StringArray right;  // right: a dim note at the row's right edge (counts, categories)
+  int hot = -1, sel = -1;
+  std::function<void(int)> onHover, onClick;
+  void setRows(juce::StringArray r, juce::StringArray rt, int width) {
+    rows = std::move(r); right = std::move(rt); hot = -1;
+    setSize(width, juce::jmax(kH, rows.size() * kH)); repaint();
+  }
+  void paint(juce::Graphics& g) override {
+    for (int i = 0; i < rows.size(); ++i) {
+      auto r = juce::Rectangle<int>(0, i * kH, getWidth(), kH);
+      if (i == sel) { g.setColour(T().am().withAlpha(0.22f)); g.fillRoundedRectangle(r.reduced(2, 1).toFloat(), 3.f); }
+      if (i == hot) { g.setColour(juce::Colours::white.withAlpha(0.08f)); g.fillRoundedRectangle(r.reduced(2, 1).toFloat(), 3.f); }
+      g.setColour(i == sel ? T().amLight() : Theme::tx()); g.setFont(Theme::uiFont(13.f, i == sel));
+      auto t = r.reduced(8, 0);
+      if (i < right.size() && right[i].isNotEmpty()) {
+        g.setColour(Theme::dim()); g.setFont(Theme::uiFont(11.f));
+        g.drawText(right[i], t, juce::Justification::centredRight);
+        t.removeFromRight(juce::GlyphArrangement::getStringWidthInt(Theme::uiFont(11.f), right[i]) + 6);
+        g.setColour(i == sel ? T().amLight() : Theme::tx()); g.setFont(Theme::uiFont(13.f, i == sel));
+      }
+      g.drawText(rows[i], t, juce::Justification::centredLeft, true);
+    }
+  }
+  int rowAt(int y) const { const int i = y / kH; return y >= 0 && i < rows.size() ? i : -1; }
+  void mouseMove(const juce::MouseEvent& e) override {
+    const int i = rowAt(e.y);
+    if (i != hot) { hot = i; repaint(); if (i >= 0 && onHover) onHover(i); }
+  }
+  void mouseExit(const juce::MouseEvent&) override { hot = -1; repaint(); }
+  void mouseUp(const juce::MouseEvent& e) override {
+    const int i = rowAt(e.y);
+    if (i >= 0 && e.mouseWasClicked() && onClick) onClick(i);
+  }
+};
+
+class PluginBrowser : public juce::Component {
+ public:
+  PluginBrowser(std::vector<PickGroup> groups, int startGroup, std::function<void(int)> pick, std::function<void()> closed)
+      : groups_(std::move(groups)), pick_(std::move(pick)), closed_(std::move(closed)) {
+    search_.setTextToShowWhenEmpty("Search plugins", Theme::dim());
+    search_.setFont(Theme::uiFont(13.f));
+    search_.onTextChange = [this] { show(); };
+    search_.onReturnKey = [this] { if (!shown_.empty()) choose(shown_.front()); };
+    search_.onEscapeKey = [this] { dismiss(); };
+    addAndMakeVisible(search_);
+    for (auto* v : {&leftV_, &rightV_}) { v->setScrollBarsShown(true, false); v->setScrollBarThickness(6); addAndMakeVisible(*v); }
+    leftV_.setViewedComponent(&left_, false); rightV_.setViewedComponent(&right_, false);
+    left_.onHover = [this](int i) { if (search_.isEmpty() && i != group_) { group_ = i; show(); } };
+    left_.onClick = left_.onHover;
+    right_.onClick = [this](int i) { if (i < (int)shown_.size()) choose(shown_[(size_t)i]); };
+    group_ = juce::jlimit(0, juce::jmax(0, (int)groups_.size() - 1), startGroup);
+    setSize(560, 440);
+  }
+  ~PluginBrowser() override { if (closed_) closed_(); }
+  void visibilityChanged() override { if (isShowing()) search_.grabKeyboardFocus(); }
+  void resized() override {
+    auto r = getLocalBounds().reduced(6);
+    search_.setBounds(r.removeFromTop(28)); r.removeFromTop(6);
+    leftV_.setBounds(r.removeFromLeft(230)); r.removeFromLeft(6);
+    rightV_.setBounds(r);
+    show();
+  }
+  void paint(juce::Graphics& g) override {
+    if (!findParentComponentOfClass<juce::CallOutBox>()) g.fillAll(juce::Colour(0xff141311));  // shown inline (snapshots)
+    g.setColour(juce::Colours::white.withAlpha(0.06f));
+    g.fillRect(rightV_.getX() - 4, rightV_.getY(), 1, rightV_.getHeight());
+  }
+
+ private:
+  void show() {
+    juce::StringArray l, lr;
+    for (auto& gp : groups_) { l.add(gp.name); lr.add(juce::String((int)gp.items.size())); }
+    const auto q = search_.getText().trim();
+    left_.sel = q.isEmpty() ? group_ : -1;
+    left_.setRows(l, lr, leftV_.getMaximumVisibleWidth());
+    juce::StringArray r, rr; shown_.clear();
+    if (q.isEmpty()) {
+      if (group_ < (int)groups_.size()) for (auto& it : groups_[(size_t)group_].items) { r.add(it.second); shown_.push_back(it.first); }
+    } else {
+      std::set<int> seen;  // a favourite is also in its category: list it once
+      for (auto& gp : groups_)
+        for (auto& it : gp.items)
+          if (it.second.containsIgnoreCase(q) && seen.insert(it.first % 10000).second) { r.add(it.second); rr.add(gp.name); shown_.push_back(it.first); }
+    }
+    right_.setRows(r, rr, rightV_.getMaximumVisibleWidth());
+    rightV_.setViewPosition(0, 0);
+  }
+  void choose(int id) { auto p = pick_; dismiss(); if (p) p(id); }
+  void dismiss() { if (auto* b = findParentComponentOfClass<juce::CallOutBox>()) b->dismiss(); }
+  std::vector<PickGroup> groups_;
+  std::function<void(int)> pick_; std::function<void()> closed_;
+  juce::TextEditor search_;
+  juce::Viewport leftV_, rightV_;
+  PickRows left_, right_;
+  std::vector<int> shown_;
+  int group_ = 0;
+};
+
+// A ComboBox that opens the PluginBrowser instead of its popup menu (its items still give the shown text).
+class PluginCombo : public juce::ComboBox {
+ public:
+  std::vector<PickGroup> groups;
+  void showPopup() override {
+    juce::Component::SafePointer<PluginCombo> sp(this);
+    auto b = std::make_unique<PluginBrowser>(groups, 0,
+        [sp](int id) { if (sp) sp->setSelectedId(id); },
+        [sp] { if (sp) sp->hidePopup(); });
+    if (getProperties()["inline"]) {  // snapshot runs (a background app's call-out closes at once): show it in the window
+      auto* top = getTopLevelComponent();
+      b->setTopLeftPosition(top->getLocalPoint(this, juce::Point<int>(0, getHeight() + 4)));
+      top->addAndMakeVisible(b.release());  // leaked on purpose: the snapshot run quits right after
+      return;
+    }
+    juce::CallOutBox::launchAsynchronously(std::move(b), getScreenBounds(), nullptr);
+  }
+};
+}  // namespace
+
 // "+ Load into slot N" with the plugin picker: a card, or a blank module in the rack look.
 class AddCard : public juce::Component {
  public:
@@ -676,18 +807,26 @@ class AddCard : public juce::Component {
     const auto favs = favourites(ctx);
     if (!favs.isEmpty()) {  // favourites first (ids offset so they never clash with the main list)
       box_.addSectionHeading(juce::String(juce::CharPointer_UTF8("\xe2\x98\x85 Favourites")));
-      for (auto& f : favs) if (airdaw::effectExists(f.toStdString())) { box_.addItem(f, 10000 + names_.size()); names_.add(f); }
+      PickGroup fg{juce::String(juce::CharPointer_UTF8("\xe2\x98\x85 Favourites")), {}};
+      for (auto& f : favs) if (airdaw::effectExists(f.toStdString())) { box_.addItem(f, 10000 + names_.size()); fg.items.push_back({10000 + names_.size(), f}); names_.add(f); }
+      if (!fg.items.empty()) box_.groups.push_back(std::move(fg));
     }
     const int favCount = names_.size();
     // Categories are collapsed: each one is a submenu that opens to its plugins (favourites stay on top, open).
     if (!favs.isEmpty()) box_.addSectionHeading("Categories");
     std::string cat;
     juce::PopupMenu sub; int inSub = 0;
-    auto flush = [&] { if (inSub > 0) box_.getRootMenu()->addSubMenu(juce::String(cat) + "  (" + juce::String(inSub) + ")", sub); sub = {}; inSub = 0; };
+    PickGroup grp;
+    auto flush = [&] {
+      if (inSub > 0) { box_.getRootMenu()->addSubMenu(juce::String(cat) + "  (" + juce::String(inSub) + ")", sub); grp.name = juce::String(cat); box_.groups.push_back(std::move(grp)); }
+      sub = {}; inSub = 0; grp = {};
+    };
     for (int i = 0; i < (int)list.size(); ++i) {
       if (list[(size_t)i].category != cat) { flush(); cat = list[(size_t)i].category; }
       const juce::String nm(list[(size_t)i].name);
-      sub.addItem(favCount + i + 1, pluginlib::newEffects().contains(nm) ? nm + juce::String(juce::CharPointer_UTF8("  \xe2\x80\x94 new")) : nm);
+      const auto label = pluginlib::newEffects().contains(nm) ? nm + juce::String(juce::CharPointer_UTF8("  \xe2\x80\x94 new")) : nm;
+      sub.addItem(favCount + i + 1, label);
+      grp.items.push_back({favCount + i + 1, label});
       ++inSub;
       names_.add(list[(size_t)i].name);
     }
@@ -755,7 +894,7 @@ class AddCard : public juce::Component {
   }
  private:
   AppCtx& ctx_; int ch_, slot_; bool& showOld_; bool rack_; std::function<void(int)> refresh_;
-  juce::ComboBox box_; juce::TextButton old_; juce::StringArray names_; int count_ = 0;
+  PluginCombo box_; juce::TextButton old_; juce::StringArray names_; int count_ = 0;
   juce::Image plate_; juce::Point<int> plateSize_; float plateScale_ = 0.f;
 };
 
@@ -812,6 +951,7 @@ bool InsertPanel::isOpen(int channelId, int slot) const {
 void InsertPanel::show(int channelId, int slot) {
   auto* e = ctx_.engine(); if (!e) return;
   ch_ = channelId; target_ = -1;
+  mix_.autoTarget = {channelId, (int)airdaw::AutoParam::ChainMix};
   if (slot >= 0) {
     if (e->insertAt(channelId, slot)) open_[channelId][slot] = !open_[channelId][slot];
     else target_ = slot;
@@ -1038,6 +1178,10 @@ void RackWell::paintOverChildren(juce::Graphics& g) {
   }
 }
 
+juce::Point<float> MixKnob::autoDotCentre() const {
+  auto r = getLocalBounds().toFloat(); const float ks = juce::jmin(30.f, r.getHeight() - 6.f);
+  return {r.getX() + 2.f + ks / 2.f, r.getCentreY()};
+}
 void MixKnob::paint(juce::Graphics& g) {
   auto& t = T();
   auto r = getLocalBounds().toFloat();

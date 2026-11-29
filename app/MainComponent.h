@@ -2,6 +2,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <memory>
 #include "AudioBridge.h"
+#include "AutomationRecorder.h"
 #include "CloudBackup.h"
 #include "Export.h"
 #include "ui/ExportDialog.h"
@@ -111,6 +112,7 @@ class MainComponent : public juce::Component, public juce::DragAndDropContainer,
   std::unique_ptr<juce::PropertiesFile> props_ = makeProps(snapshotMode_);
   ui::AirLookAndFeel lnf_;
   ui::AppCtx ctx_{bridge_, devices_, *props_};
+  AutomationRecorder autoRec_{ctx_};  // right-click a control > Record automation
   ui::PresetStore presets_{props_->getFile().getParentDirectory().getChildFile("presets")};
 
   ui::Deck deck_{ctx_};

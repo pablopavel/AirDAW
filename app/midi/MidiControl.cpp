@@ -1,4 +1,5 @@
 #include "MidiControl.h"
+#include "../ui/Widgets.h"
 #include "../ui/AppCtx.h"
 #include "../ui/Theme.h"
 
@@ -319,6 +320,18 @@ void MidiControl::setValue(const juce::String& id, float v) {
     auto* fx = e->insertAt(t[1].getIntValue(), t[2].getIntValue());
     const int p = t[3].getIntValue();
     if (fx && p >= 0 && p < fx->numParams()) fx->setParam(p, v);
+  }
+  // A move from the controller counts as touching the control: an armed one starts (or keeps) recording automation.
+  if (auto* h = ui::DragControl::autoHooks) {
+    ui::AutoTarget at;
+    if (t[0] == "ch" && t.size() == 3) {
+      const int w = t[2] == "fader" ? (int)airdaw::AutoParam::Gain : t[2] == "pan" ? (int)airdaw::AutoParam::Pan
+                  : t[2] == "trim" ? (int)airdaw::AutoParam::Trim : t[2] == "mix" ? (int)airdaw::AutoParam::ChainMix : -1;
+      if (w >= 0) at = {t[1].getIntValue(), w};
+    } else if (t[0] == "fx" && t.size() == 4 && t[3] != "bypass") {
+      at = {t[1].getIntValue(), (int)airdaw::AutoParam::Insert, t[2].getIntValue(), t[3].getIntValue()};
+    }
+    if (at.valid()) h->touched(at);
   }
 }
 
