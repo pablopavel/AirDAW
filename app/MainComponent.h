@@ -2,6 +2,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <memory>
 #include "AudioBridge.h"
+#include "CloudBackup.h"
 #include "PluginWindow.h"
 #include "ui/AirLookAndFeel.h"
 #include "ui/AppCtx.h"
@@ -167,6 +168,13 @@ class MainComponent : public juce::Component, public juce::DragAndDropContainer,
   bool recoveryChecked_ = false, audioRunning_ = false;
   bool autoOn_ = false; int autoId_ = 3;
   juce::String lastAutoSave_, initError_, status_, notice_;
+  // Cloud backup (Audio settings): each save / auto-save is copied into a synced folder (CloudBackup.h).
+  CloudBackup cloud_;
+  bool cloudOn_ = false, cloudPending_ = false;  // pending: asked for while recording, done when it stops
+  juce::File cloudDir_;
+  juce::String lastCloud_;
+  void cloudBackup();
+  void chooseCloudFolder();
   bool noticeWarn_ = false;
   juce::uint32 noticeUntil_ = 0, lastCallbacks_ = 0;
   double lastCallbackSeen_ = 0;

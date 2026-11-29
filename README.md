@@ -29,12 +29,13 @@ Runs on Windows 11 with ASIO (tested with a Black Lion Revolution 2x2 at 96 kHz 
 - **Recording:** lock-free disk writer (32-bit float WAV), punch in/out, loop passes as separate takes, input monitoring on
   armed tracks. Takes bar: keep / delete unkept, and **comping** (pick a take per loop region, adjustable crossfades,
   outside the regions the track's take or silence; double-click a take to bring back its loop region).
-- **Projects:** JSON `.airdaw` sessions, one folder per project (audio, autosave), timed auto-save with recovery, Save As
+- **Projects:** JSON `.airdaw` sessions, one folder per project (audio, autosave), timed auto-save with recovery, Save As, cloud backup (each save and auto-save copied into a synced folder such as Google Drive's My Drive, set in Audio settings)
   moves takes into the project, double-click a project file to open it. Mix export (WAV 24/32-bit, song or loop range).
   Undo / redo (Ctrl+Z, Ctrl+Y) for mixer, insert, track, take, tempo and loop edits.
 - **Mixing UI:** the approved mockup ported to JUCE: deck, song overview, mixer strips (add, remove and drag to reorder,
   one Inserts button each), insert panel as cards or, as a Display option, a 500-series rack (faceplate finish by plugin category), with every plugin
-  parameter, presets, favourites and Airwindows write-ups. backlit transport keys and console-style menu keys in the
+  parameter, presets, favourites and Airwindows write-ups; whole insert chains saved and loaded as chain presets
+  (`Documents/AirDAW/Chain Presets/*.airchain`). backlit transport keys and console-style menu keys in the
   deck; "Scope A" application icon (`AirDAW.exe --render-icon resources/icon`).
 - **Listening:** Hit Record Meter (VST3) in the meter dock, always the last master insert, with a dark view (a port of
   its display, same measurements) and a plain-words guide (i), reference suite and Listen mode sharing 12 tools (stereo field,

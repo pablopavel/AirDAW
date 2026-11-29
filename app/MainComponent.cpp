@@ -137,10 +137,20 @@ MainComponent::MainComponent(bool snapshotMode) : snapshotMode_(snapshotMode) {
   const int secs[] = {0, 60, 120, 300, 600, 900, 1800};
   const int savedSec = props_->getIntValue("autosaveSec", 300);
   for (int i = 1; i <= 6; ++i) if (secs[i] == savedSec) autoId_ = i;
+  cloudOn_ = !snapshotMode_ && props_->getBoolValue("cloud.on", false);
+  cloudDir_ = juce::File(props_->getValue("cloud.dir"));
+  lastCloud_ = cloudOn_ ? juce::String("No cloud copy yet this session") : juce::String("Cloud backup is off");
+  cloud_.onDone = [sp = juce::Component::SafePointer<MainComponent>(this)](bool ok, juce::String msg) {
+    if (!sp) return;
+    const auto when = juce::Time::getCurrentTime().toString(false, true);
+    sp->lastCloud_ = ok ? "Last cloud copy " + when + ": " + msg : "CLOUD COPY FAILED " + when + ": " + msg;
+    if (!ok) sp->note("Cloud backup failed: " + msg, true);
+  };
 
   setWantsKeyboardFocus(true);
   addKeyListener(this);
   clickAway_.onDown = [this](const juce::MouseEvent& e) { clickedSomewhere(e); };
+  inserts_.keepSlot = [this](int ch) { auto* e = bridge_.engine(); return ch == ui::kMasterId && e ? findMeter(*e) : -1; };  // the meter stays
   clickAway_.onTouched = [this] { undoTouched_ = juce::Time::getMillisecondCounterHiRes(); };
   if (!snapshotMode_) juce::Desktop::getInstance().addGlobalMouseListener(&clickAway_);
   {  // MIDI Learn
@@ -255,6 +265,20 @@ void MainComponent::showAudioSettings() {
                                                 note(on ? "Auto-save on" : "Auto-save off"); };
       c.autoSaveState = [this] { return std::pair<bool, int>(autoOn_, autoId_); };
       c.autoSaveInfo = [this] { return lastAutoSave_; };
+      c.onCloud = [this](bool on) {
+        if (on && !cloudDir_.isDirectory()) { chooseCloudFolder(); return; }  // turned on once a folder is picked
+        cloudOn_ = on; props_->setValue("cloud.on", on); props_->saveIfNeeded();
+        lastCloud_ = on ? juce::String("No cloud copy yet this session") : juce::String("Cloud backup is off");
+        note(on ? "Cloud backup on" : "Cloud backup off");
+        if (on) cloudBackup();
+      };
+      c.onCloudFolder = [this] { chooseCloudFolder(); };
+      c.onCloudNow = [this] {
+        if (!cloudDir_.isDirectory()) { chooseCloudFolder(); return; }
+        const bool was = cloudOn_; cloudOn_ = true; cloudBackup(); cloudOn_ = was;
+      };
+      c.cloudState = [this] { return std::pair<bool, juce::String>(cloudOn_, cloudDir_.getFullPathName()); };
+      c.cloudInfo = [this] { return cloud_.busy() ? juce::String("Copying to the cloud folder...") : lastCloud_; };
     });
   }
   settings_->setVisible(true);
@@ -567,6 +591,28 @@ void MainComponent::applyAutoSaveSettings() {
   if (!snapshotMode_) { props_->setValue("autosaveOn", s.enabled); props_->setValue("autosaveSec", s.intervalSec); props_->saveIfNeeded(); }
 }
 
+// ---------------------------------------------------------------- cloud backup
+void MainComponent::cloudBackup() {
+  if (snapshotMode_ || !cloudOn_) return;
+  auto* e = bridge_.engine();
+  if (e && (e->transport().recording.load() || e->transport().countingIn())) { cloudPending_ = true; return; }  // never during a take
+  cloudPending_ = false;
+  cloud_.request(sessionFolder(), cloudDir_);
+}
+
+void MainComponent::chooseCloudFolder() {
+  const auto start = cloudDir_.isDirectory() ? cloudDir_ : CloudBackup::suggestedRoot();
+  chooser_ = std::make_shared<juce::FileChooser>("Cloud backup: choose your synced folder (for Google Drive: My Drive)", start);
+  chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [this](const juce::FileChooser& c) {
+    const auto d = c.getResult();
+    if (d == juce::File() || !d.isDirectory()) return;
+    cloudDir_ = d; cloudOn_ = true;
+    props_->setValue("cloud.dir", d.getFullPathName()); props_->setValue("cloud.on", true); props_->saveIfNeeded();
+    note("Cloud backup on: saves are copied to " + d.getChildFile("AirDAW").getFullPathName());
+    cloudBackup();
+  });
+}
+
 void MainComponent::newSession() {
   juce::AlertWindow::showAsync(juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::QuestionIcon)
       .withTitle("New project").withMessage("Discard the current mixer state and start a new project?")
@@ -591,7 +637,7 @@ void MainComponent::saveSession(bool saveAs) {
   auto* e = bridge_.engine(); if (!e) return;
   if (!saveAs && sessionFile_ != juce::File()) {
     auto r = airdaw::saveSession(*e, sessionFile_.getFullPathName().toStdString());
-    if (r.ok) note("Saved " + sessionFile_.getFileName()); else note("SAVE FAILED: " + r.error);
+    if (r.ok) { note("Saved " + sessionFile_.getFileName()); cloudBackup(); } else note("SAVE FAILED: " + r.error);
     return;
   }
   if (e->transport().recording.load() || e->transport().countingIn()) { note("Stop recording before Save As (it moves take files)", true); return; }
@@ -655,6 +701,7 @@ void MainComponent::saveProjectAs(const juce::File& chosen) {
   if (copied) msg << ", copied " << copied << " take(s) into its audio folder";
   if (failed) msg << ". WARNING: " << failed << " take file(s) missing or could not be copied";
   note(msg);
+  cloudBackup();
 }
 
 void MainComponent::openSession() {
@@ -906,12 +953,14 @@ void MainComponent::timerCallback() {
     auto* v = dynamic_cast<Vst3Insert*>(e->insertAt(ui::kMasterId, kMeterSlot));
     dock_.setPlugin(v ? v->plugin() : nullptr);
     e->monitor().listenSlot = v ? kMeterSlot : -1;  // the Hit Record Meter measures what is heard (the reference on B)
+    if (cloudPending_ && !e->transport().recording.load() && !e->transport().countingIn()) cloudBackup();  // recording stopped
     if (autoSaver_) {
       auto saved = autoSaver_->tick(juce::Time::getMillisecondCounterHiRes() / 1000.0);
       if (!saved.empty()) {
         const auto when = juce::Time::getCurrentTime().toString(false, true);
         note("Auto-saved " + when);
         lastAutoSave_ = "Last auto-save " + when + "  ->  " + juce::File(juce::String(saved)).getParentDirectory().getFullPathName();
+        cloudBackup();
       }
     }
   }
@@ -1284,6 +1333,29 @@ void MainComponent::runScenario(const juce::String& nameIn) {
   if (name == "plugins") togglePluginsPanel();
   if (name == "plugins-check") { togglePluginsPanel(); pluginsPanel_.check(); }  // test hook: a real check against GitHub
   if (name == "settings") showAudioSettings();
+  if (name == "chain") {  // test hook: track 1's chain saved to a temp preset, loaded onto track 2 (old plugin replaced)
+    e->setInsert(0, 0, "ToTape8"); e->setInsert(0, 1, "Galactic"); e->track(0).chainMix = 0.7f;
+    e->setInsert(1, 3, "Density2");
+    const auto f = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("Vocal chain.airchain");
+    f.replaceWithText(juce::String(airdaw::chainToJson(*e, 0)));
+    inserts_.show(1, -1); inserts_.loadChain(f); f.deleteFile();
+  }
+  if (name == "cloud") {  // test hook: a project copied twice into a fake synced folder (2nd: up to date), stale auto-save pruned
+    const auto t = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw_cloudtest");
+    t.deleteRecursively();
+    const auto src = t.getChildFile("src").getChildFile("Song"), drive = t.getChildFile("drive");
+    src.getChildFile("audio").createDirectory(); src.getChildFile("autosave").createDirectory(); drive.createDirectory();
+    src.getChildFile("Song.airdaw").replaceWithText("{}");
+    src.getChildFile("audio").getChildFile("take 1.wav").replaceWithText(juce::String::repeatedString("x", 100000));
+    src.getChildFile("autosave").getChildFile("Song_autosave_2.airdaw").replaceWithText("{}");
+    const auto stale = drive.getChildFile("AirDAW/Song/autosave/Song_autosave_1.airdaw");
+    stale.getParentDirectory().createDirectory(); stale.replaceWithText("{}");
+    cloudDir_ = drive; cloudOn_ = true;
+    cloud_.request(src, drive);
+    juce::Timer::callAfterDelay(600, [this, src, drive] { cloud_.request(src, drive); });
+    showAudioSettings();
+    settings_->scrollToBottom();
+  }
   if (name == "plugins-install") {  // test hook: a local feed with a different build, check + install (no network)
     const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw-test-feed");
     const auto dll = juce::File(juce::SystemStats::getEnvironmentVariable("AIRDAW_TEST_FXLIB", {}));

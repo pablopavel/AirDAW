@@ -236,6 +236,43 @@ SessionResult channelFromJson(Engine& e, int id, const std::string& json, const 
   r.ok = true; return r;
 }
 
+// ---------------------------------------------------------------- insert chain presets
+std::string chainToJson(Engine& e, int id, int keepSlot) {
+  JVal j = channelJVal(e, id, {});
+  JVal out = JVal::obj(), ins = JVal::arr();
+  out.set("airdawChain", JVal::num(1)).set("chainMix", JVal::num(j.num("chainMix", 1.0)));
+  if (auto* a = j.get("inserts"))
+    for (auto& f : a->a) {
+      if ((int)f.num("slot", -1) == keepSlot) continue;
+      JVal g = JVal::obj();
+      for (auto& [k, v] : f.o) if (k != "slot") g.set(k, v);  // the order is the chain; slots are given on load
+      ins.push(g);
+    }
+  out.set("inserts", ins);
+  return out.dump();
+}
+
+SessionResult chainFromJson(Engine& e, int id, const std::string& json, int keepSlot) {
+  SessionResult r;
+  if (!(id >= 0 && id < kMaxTracks) && !(id >= 100 && id < 100 + kNumBuses) && id != 200) { r.error = "no such channel"; return r; }
+  JVal j; if (!JVal::parse(json, j) || j.type != JVal::Obj || !j.get("inserts") || j.get("inserts")->type != JVal::Arr) {
+    r.error = "not an insert chain preset"; return r;
+  }
+  for (int s = 0; s < kMaxInserts; ++s) if (s != keepSlot && e.insertAt(id, s)) e.setInsert(id, s, "");
+  int slot = 0, left = 0;
+  for (auto& f : j.get("inserts")->a) {
+    if (slot == keepSlot) ++slot;
+    if (slot >= kMaxInserts) { ++left; continue; }
+    JVal g = JVal::obj(); g.set("slot", JVal::num(slot));
+    for (auto& [k, v] : f.o) if (k != "slot") g.set(k, v);
+    createInsert(e, id, g, r.warnings);
+    ++slot;
+  }
+  if (left) r.warnings.push_back(std::to_string(left) + " plugin(s) did not fit and were left out");
+  chan(e, id).chainMix = std::clamp((float)j.num("chainMix", 1.0), 0.f, 1.f);
+  r.ok = true; return r;
+}
+
 // ---------------------------------------------------------------- undo
 std::string undoState(Engine& e) {
   JVal root = sessionJVal(e, {});

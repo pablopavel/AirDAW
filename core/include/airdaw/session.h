@@ -21,6 +21,13 @@ std::string channelToJson(Engine& e, int id, const std::string& baseDir = {});
 // Puts such a channel on `id`, replacing its settings, inserts, takes and comp (UI thread). Used to duplicate a track.
 SessionResult channelFromJson(Engine& e, int id, const std::string& json, const std::string& baseDir = {});
 
+// Insert chain presets: a channel's plugins in order, with their settings (and plugin state) and the chain mix.
+// `keepSlot` (the master's Hit Record Meter): left out when saving, left in place when loading.
+std::string chainToJson(Engine& e, int id, int keepSlot = -1);
+// Replaces the channel's inserts with the preset's (packed from slot 1, around keepSlot) and sets its chain mix.
+// A plugin that cannot be loaded is a warning; more plugins than free slots: the rest are left out (a warning).
+SessionResult chainFromJson(Engine& e, int id, const std::string& json, int keepSlot = -1);
+
 // Undo / redo. A state is the project as it is saved (absolute take paths), without the playhead position and track
 // arming (those are not edits). applyUndoState puts `target` over an engine whose state is `current`, changing only
 // what differs: untouched plugins keep running, unchanged takes are not read again. Returns what changed (channel

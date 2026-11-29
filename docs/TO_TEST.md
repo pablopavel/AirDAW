@@ -26,8 +26,17 @@ newer (the workflow checks every Monday).
 - [ ] If the interface drops out (USB), AirDAW reconnects by itself; if the driver is stuck, the footer says so and the window stays responsive.
 - [ ] Switching the audio driver / sample rate with the Hit Record Meter loaded no longer crashes.
 
+## Chain presets
+- [ ] Insert panel → Chain presets → Save this chain as a preset: a track's plugins (with their settings, bypass, parallel and chain mix) are saved under a name.
+- [ ] Chain presets → load it onto another track or bus: its old plugins are replaced, the chain sounds the same, and Ctrl+Z undoes it.
+- [ ] On the master: saving leaves out the Hit Record Meter, and loading keeps it as the last insert.
+- [ ] Delete preset and Show the presets folder work; a chain with a missing VST3 loads the rest with a warning.
+
 ## Projects
 - [ ] Double-clicking a .airdaw file opens that project; with AirDAW already open, it opens in the running window.
+- [ ] Cloud backup (Audio settings): Choose folder → My Drive (Google Drive for desktop running); Save → My Drive\AirDAW\<project> appears with the .airdaw, audio and autosave folders, and Drive uploads it.
+- [ ] Cloud backup: an auto-save is copied too; only changed files copy again ("up to date" when nothing changed); a save during recording copies after you stop.
+- [ ] Cloud backup: with Google Drive closed (or the folder gone) a save warns "Cloud backup failed"; the setting and folder are remembered after a restart.
 
 ## Deferred (not testing VST3 plugins for now)
 - [ ] A hosted VST3 module: "Open plugin window" still opens it.

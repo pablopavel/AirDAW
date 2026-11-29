@@ -67,6 +67,13 @@ class InsertPanel : public juce::Component {
   void paint(juce::Graphics&) override;
   void resized() override;
   std::function<void()> onClosed;
+  // The slot a chain preset leaves alone on a channel (the master's Hit Record Meter), -1: none.
+  std::function<int(int channelId)> keepSlot;
+  // Chain presets: whole insert chains, one file each in Documents/AirDAW/Chain Presets (*.airchain).
+  static juce::File chainsDir();
+  void showChainMenu();
+  void saveChain();
+  void loadChain(const juce::File& f);
  private:
   friend class InsertCard;
   friend class ClassicCard;
@@ -90,6 +97,7 @@ class InsertPanel : public juce::Component {
   bool showOld_ = false;
   bool rack_ = false;  // Display > Hardware > Inserts: Cards (default) or Rack
   MixKnob mix_;
+  juce::TextButton chainBtn_;  // "Chain presets": save / load / delete
   int addAt_ = 0;      // the add card's place among the cards (by slot)
 };
 

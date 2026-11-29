@@ -2,6 +2,7 @@
 #include "../midi/MidiControl.h"
 #include "PluginsPanel.h"
 #include "airdaw/fx_host.h"
+#include "airdaw/session.h"
 
 namespace ui {
 
@@ -788,6 +789,11 @@ InsertPanel::InsertPanel(AppCtx& ctx, PresetStore& presets) : ctx_(ctx), presets
   mix_.setTooltip("Chain mix: the whole insert chain against the signal before it (100% = the chain only, 0% = dry). "
                   "Double-click for 100%.");
   mix_.onChange = [this](float v) { if (auto* e = ctx_.engine()) if (auto* c = channelOf(*e, ch_)) c->chainMix = v / 100.f; };
+  addAndMakeVisible(chainBtn_);
+  chainBtn_.setButtonText("Chain presets");
+  chainBtn_.getProperties().set("fontH", 11.0);
+  chainBtn_.setTooltip("Save this channel's whole insert chain as a preset, or load one onto it (replaces its plugins)");
+  chainBtn_.onClick = [this] { showChainMenu(); };
   for (auto* b : {&close1_, &close2_}) {
     addAndMakeVisible(*b); b->onClick = [this] { close(); };
     b->setButtonText(juce::String(juce::CharPointer_UTF8("\xe2\x9c\x95")));
@@ -894,7 +900,7 @@ void InsertPanel::sync() {
 }
 
 int InsertPanel::preferredHeight() const {
-  int h = rack_ ? kMinRowH : 100;  // (room for the header column: name and close, help, chain mix)
+  int h = rack_ ? kMinRowH : 128;  // (room for the header column: name and close, help, chain mix, chain presets)
   for (auto& c : cards_) h = juce::jmax(h, c->prefHeight());
   const int scroll = view_.isHorizontalScrollBarShown() ? 10 : 0;
   return rack_ ? h + 2 * kGap + kRail + 20 + scroll : h + 20 + scroll;
@@ -947,6 +953,78 @@ void InsertPanel::placeLinks() {
   row_.repaint();
 }
 
+// ---------------- chain presets
+juce::File InsertPanel::chainsDir() {
+  return juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("AirDAW").getChildFile("Chain Presets");
+}
+
+void InsertPanel::showChainMenu() {
+  auto* e = ctx_.engine(); if (!e || ch_ < 0) return;
+  auto files = chainsDir().findChildFiles(juce::File::findFiles, false, "*.airchain");
+  std::sort(files.begin(), files.end(), [](const juce::File& a, const juce::File& b) {
+    return a.getFileNameWithoutExtension().compareNatural(b.getFileNameWithoutExtension()) < 0; });
+  const int keep = keepSlot ? keepSlot(ch_) : -1;
+  bool any = false; for (int s = 0; s < airdaw::kMaxInserts; ++s) any |= s != keep && e->insertAt(ch_, s) != nullptr;
+  auto* c = channelOf(*e, ch_);
+  juce::PopupMenu m;
+  m.addSectionHeader("Load onto " + juce::String(c ? c->name : "") + " (replaces its plugins)");
+  if (files.isEmpty()) m.addItem(-1, "No chain presets yet", false);
+  for (int i = 0; i < files.size(); ++i) m.addItem(100 + i, files[i].getFileNameWithoutExtension());
+  m.addSeparator();
+  m.addItem(1, juce::String(juce::CharPointer_UTF8("Save this chain as a presetâ¦")), any);
+  if (!files.isEmpty()) {
+    juce::PopupMenu del; for (int i = 0; i < files.size(); ++i) del.addItem(500 + i, files[i].getFileNameWithoutExtension());
+    m.addSubMenu("Delete preset", del);
+  }
+  m.addItem(2, "Show the presets folder");
+  m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&chainBtn_),
+                  [files, sp = juce::Component::SafePointer<InsertPanel>(this)](int id) {
+    if (!sp || id <= 0) return;
+    if (id == 1) sp->saveChain();
+    else if (id == 2) { chainsDir().createDirectory(); chainsDir().startAsProcess(); }
+    else if (id >= 500 && id - 500 < files.size()) {
+      const auto f = files[id - 500];
+      juce::AlertWindow::showAsync(juce::MessageBoxOptions().withTitle("Delete chain preset")
+                                       .withMessage("Delete the chain preset \"" + f.getFileNameWithoutExtension() + "\"?")
+                                       .withButton("Delete", 1).withButton("Cancel", 0),
+                                   [f, sp](int r) { if (sp && r == 1 && f.deleteFile()) sp->ctx_.note("Deleted chain preset " + f.getFileNameWithoutExtension()); });
+    } else if (id >= 100 && id - 100 < files.size()) sp->loadChain(files[id - 100]);
+  });
+}
+
+void InsertPanel::saveChain() {
+  auto* e = ctx_.engine(); if (!e || ch_ < 0) return;
+  auto* c = channelOf(*e, ch_);
+  auto* w = new juce::AlertWindow("Save chain preset", "Name for this insert chain:", juce::MessageBoxIconType::NoIcon);
+  w->addTextEditor("name", juce::String(c ? c->name : "My") + " chain", {});
+  w->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey)); w->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+  const int ch = ch_;
+  w->enterModalState(true, juce::ModalCallbackFunction::create([w, ch, sp = juce::Component::SafePointer<InsertPanel>(this)](int r) {
+    const auto n = juce::File::createLegalFileName(w->getTextEditorContents("name").trim());
+    if (!sp || r != 1 || n.isEmpty()) return;
+    auto* e = sp->ctx_.engine(); if (!e) return;
+    const auto json = airdaw::chainToJson(*e, ch, sp->keepSlot ? sp->keepSlot(ch) : -1);
+    auto dir = chainsDir(); dir.createDirectory();
+    const auto f = dir.getChildFile(n + ".airchain");
+    const bool existed = f.existsAsFile();
+    if (f.replaceWithText(juce::String::fromUTF8(json.c_str()))) sp->ctx_.note((existed ? "Updated chain preset " : "Saved chain preset ") + n);
+    else sp->ctx_.note("Could not save the chain preset to " + f.getFullPathName());
+  }), true);
+}
+
+void InsertPanel::loadChain(const juce::File& f) {
+  auto* e = ctx_.engine(); if (!e || ch_ < 0) return;
+  const auto r = airdaw::chainFromJson(*e, ch_, f.loadFileAsString().toStdString(), keepSlot ? keepSlot(ch_) : -1);
+  if (!r.ok) { ctx_.note("Could not load " + f.getFileName() + ": " + juce::String(r.error)); return; }
+  open_[ch_].clear(); preset_[ch_].clear();
+  auto* c = channelOf(*e, ch_);
+  juce::String msg = "Loaded chain " + f.getFileNameWithoutExtension() + " on " + juce::String(c ? c->name : "");
+  if (!r.warnings.empty()) msg << " (" << juce::String(r.warnings.front()) << (r.warnings.size() > 1 ? ", ..." : "") << ")";
+  ctx_.note(msg);
+  key_.clear(); rebuild();
+  if (ctx_.layoutChanged) ctx_.layoutChanged();
+}
+
 void InsertPanel::refreshChain() { key_.clear(); rebuild(); if (ctx_.layoutChanged) ctx_.layoutChanged(); }
 
 void RackWell::paintOverChildren(juce::Graphics& g) {
@@ -982,6 +1060,7 @@ void InsertPanel::resized() {
   auto hd = r.removeFromLeft(122);
   close1_.setBounds(hd.getRight() - 30, hd.getY(), 30, 26);  // beside the channel name: always in view
   mix_.setBounds(hd.withTrimmedTop(rack_ ? 74 : 58).removeFromTop(40).removeFromLeft(112));
+  chainBtn_.setBounds(hd.getX(), mix_.getBottom() + 6, 112, 24);
   // the right X: centred in its own column at the panel's right edge, halfway down
   close2_.setBounds(r.removeFromRight(kCloseCol).withSizeKeepingCentre(30, 26));
   if (!rack_) {  // cards look (the original layout)

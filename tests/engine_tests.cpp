@@ -751,6 +751,29 @@ static void testUndoState() {
 }
 
 // A mono track fed by two inputs ("In 1+2"): their average; the flag off, the first input only.
+// Insert chain presets: order, settings and chain mix come back on another channel; a kept slot is left alone.
+static void testChainPreset() {
+  Engine e(SR);
+  e.setInsert(0, 2, "ToTape8"); e.setInsert(0, 5, "Galactic");
+  const float p = e.insertAt(0, 2)->getParam(0) < 0.5f ? 0.8f : 0.2f;
+  e.insertAt(0, 2)->setParam(0, p); e.insertAt(0, 5)->setBypass(true); e.track(0).chainMix = 0.6f;
+  const auto js = chainToJson(e, 0);
+  e.setInsert(1, 0, "Galactic"); e.setInsert(1, 4, "ToTape8");  // replaced by the preset
+  auto r = chainFromJson(e, 1, js);
+  CHECK(r.ok && r.warnings.empty(), "chain: loaded (%s)", r.error.c_str());
+  CHECK(e.insertAt(1, 0) && std::string(e.insertAt(1, 0)->name()) == "ToTape8" && e.insertAt(1, 1) && std::string(e.insertAt(1, 1)->name()) == "Galactic"
+        && !e.insertAt(1, 4), "chain: plugins in order from slot 1, old ones gone");
+  CHECK(std::fabs(e.insertAt(1, 0)->getParam(0) - p) < 1e-6f && e.insertAt(1, 1)->bypassed() && std::fabs(e.track(1).chainMix.load() - 0.6f) < 1e-6f,
+        "chain: settings, bypass and chain mix");
+  // the master keeps its last slot (the meter) and the preset fills around it
+  e.setInsert(200, kMaxInserts - 1, "ToTape8"); auto* meter = e.insertAt(200, kMaxInserts - 1);
+  r = chainFromJson(e, 200, js, kMaxInserts - 1);
+  CHECK(r.ok && e.insertAt(200, kMaxInserts - 1) == meter && e.insertAt(200, 0) && e.insertAt(200, 1), "chain: kept slot left in place");
+  CHECK(chainToJson(e, 200, kMaxInserts - 1) == chainToJson(e, 1), "chain: kept slot left out when saving");
+  CHECK(!chainFromJson(e, 1, "{\"name\":1}").ok, "chain: a file that is not a chain is refused");
+  std::printf("chain presets: order, settings, chain mix, kept slot\n");
+}
+
 static void testInputMix() {
   { Rig r; auto& t = r.e.track(0); t.inputL = 0; t.inputR = 1; t.inputMix = true; t.pan = -1.f;
     float pl, pr; r.run(30, 0.5f, pl, pr);  // input 2 silent: half of input 1
@@ -867,6 +890,7 @@ int main() {
   // 13b. Metronome: clicks on the beat grid, accent on beat 1, output only (never recorded), count-in
   testMetronome();
   testTakeLists();
+  testChainPreset();
   testInputMix();
   testUndoState();
   testMonitoringAndLayering();
