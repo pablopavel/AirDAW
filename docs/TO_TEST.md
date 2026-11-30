@@ -55,6 +55,7 @@ newer (the workflow checks every Monday).
 - [ ] The drum channel: inserts, fader, pan, mute / solo, route to a bus, automation; it saves with the project (Save As moves its files), Ctrl+Z undoes note edits, an export includes it and "Track stems" gives it its own stem.
 
 ## Loop region
+- [ ] New project, Loop on: the left edge (at the very start) can be grabbed and dragged right away. Click and hold inside the region, drag: the whole region moves on bars (Shift: freely), keeping its length in bars, also across tempo / time-signature changes (into a slower part it gets longer); a plain click inside still moves the playhead.
 - [ ] Dragging a loop edge on the overview snaps to bars; holding Shift places it freely. Ctrl+drag makes a new region on bars, Shift+drag anywhere. The Loop button's whole-song region ends on a bar line.
 
 ## System audio input (a track's In button > System audio)

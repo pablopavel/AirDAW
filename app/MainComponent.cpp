@@ -1756,6 +1756,51 @@ void MainComponent::runScenario(const juce::String& nameIn) {
     resized();
   }
   if (name == "mixfull") { runScenario("takes"); for (int i = 0; i < 6; ++i) mixer_.claimTrack(); mixer_.setFull(true); resized(); }  // test hook: Mixer full screen, 14 tracks
+  if (name == "loopdrag") {  // test hook: a new project, Loop on, then drag the region's left edge (simulated mouse); %TEMP%/airdaw-loopdrag.txt
+    transport(ui::TransportKeys::Loop);
+    overview_.sync();
+    auto src = juce::Desktop::getInstance().getMainMouseSource();
+    const auto now = juce::Time::getCurrentTime();
+    auto ev = [&](juce::Point<float> p, juce::Point<float> down, bool dragged) {
+      return juce::MouseEvent(src, p, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier), 1.f, 0.f, 0.f, 0.f, 0.f, &overview_, &overview_, now, down, now, 1, dragged);
+    };
+    auto& tr = e->transport();
+    juce::String o; o << "loop " << (juce::int64)tr.loopIn.load() << ".." << (juce::int64)tr.loopOut.load() << " len " << overview_.lengthSamples() << "\n";
+    for (float dx : {1.f, -3.f}) {
+      const float x0 = overview_.xAtPublic((double)tr.loopIn.load()) + dx, y = overview_.barCentreY();
+      const juce::Point<float> d(x0, y);
+      overview_.mouseDown(ev(d, d, false)); overview_.mouseDrag(ev({x0 + 160.f, y}, d, true)); overview_.mouseUp(ev({x0 + 160.f, y}, d, true));
+      o << "grab at edge" << (dx > 0 ? "+1" : "-3") << " px, drag 160 px: loop " << (juce::int64)tr.loopIn.load() << ".." << (juce::int64)tr.loopOut.load() << "\n";
+      tr.loopIn = 0; overview_.sync();
+    }
+    {  // drag inside the region: it moves, snapped to bars, keeping its length
+      const float xm = (overview_.xAtPublic((double)tr.loopIn.load()) + overview_.xAtPublic((double)tr.loopOut.load())) / 2.f, y = overview_.barCentreY();
+      const juce::Point<float> d(xm, y);
+      overview_.mouseDown(ev(d, d, false)); overview_.mouseDrag(ev({xm + 130.f, y}, d, true)); overview_.mouseUp(ev({xm + 130.f, y}, d, true));
+      o << "move by dragging inside 130 px: loop " << (juce::int64)tr.loopIn.load() << ".." << (juce::int64)tr.loopOut.load()
+        << " (bar = " << (juce::int64)(e->sampleRate() * 2.0) << " samples)\n";
+      overview_.sync();
+      const float xc = (overview_.xAtPublic((double)tr.loopIn.load()) + overview_.xAtPublic((double)tr.loopOut.load())) / 2.f;
+      const juce::Point<float> c(xc, y);
+      overview_.mouseDown(ev(c, c, false)); overview_.mouseUp(ev(c, c, false));
+      o << "click inside: seek request " << (juce::int64)tr.seekReq.load() << ", loop unchanged " << (juce::int64)tr.loopIn.load() << "\n";
+    }
+    {  // across a tempo change: from bar 5 on, 60 BPM in 3/4. A 4-bar loop dragged over it keeps 4 bars.
+      e->setTempoMap({{5, 60.f, 3}});
+      tr.loopIn = 0; tr.loopOut = (juce::int64)(e->sampleRate() * 8.0); overview_.sync();
+      const float y = overview_.barCentreY();
+      for (float dx : {150.f, 400.f}) {
+        tr.loopIn = 0; tr.loopOut = (juce::int64)(e->sampleRate() * 8.0); overview_.sync();
+        const float xm = (overview_.xAtPublic(0.0) + overview_.xAtPublic((double)tr.loopOut.load())) / 2.f;
+        const juce::Point<float> d(xm, y);
+        overview_.mouseDown(ev(d, d, false)); overview_.mouseDrag(ev({xm + dx, y}, d, true)); overview_.mouseUp(ev({xm + dx, y}, d, true));
+        o << "tempo change at bar 5 (60 BPM 3/4), moved " << dx << " px: loop " << juce::String((double)tr.loopIn.load() / e->sampleRate(), 3) << " s .. "
+          << juce::String((double)tr.loopOut.load() / e->sampleRate(), 3) << " s\n";
+      }
+      e->setTempoMap({});
+    }
+    juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw-loopdrag.txt").replaceWithText(o);
+  }
   if (name == "perf") {  // test hook: the main timer's cost over 4 s, and the paint cost, to %TEMP%/airdaw-perf.txt
     perfSum_ = perfMax_ = 0; perfN_ = 0;
     snapHoldUntil_ = juce::Time::getMillisecondCounter() + 4500;

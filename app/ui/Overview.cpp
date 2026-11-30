@@ -240,14 +240,38 @@ double Overview::snapToBar(double s) const {
   return airdaw::sampleAtBar(sec, n, std::round(juce::jmax(0.0, airdaw::barAtSample(sec, n, s))));
 }
 
+// Which loop edge is under x (grabbable a little outside the bar too, so a loop starting at 0 can be dragged).
+int Overview::edgeAt(float x) const {
+  if (loopOut_ <= loopIn_) return 0;
+  const float a = std::abs(x - xAt((double)loopIn_)), b = std::abs(x - xAt((double)loopOut_));
+  if (a < 8.f && a <= b) return 1;
+  if (b < 8.f) return 2;
+  return 0;
+}
+
+double Overview::barAt(double s) const {
+  auto* e = ctx_.engine(); if (!e) return 0.0;
+  airdaw::TempoSection sec[airdaw::kMaxTempoChanges + 1];
+  const int n = airdaw::tempoSections(e->tempoMap(), e->metronome().bpm.load(), e->metronome().beatsPerBar.load(), sr_, sec);
+  return airdaw::barAtSample(sec, n, juce::jmax(0.0, s));
+}
+double Overview::sampleAtBarPos(double b) const {
+  auto* e = ctx_.engine(); if (!e) return 0.0;
+  airdaw::TempoSection sec[airdaw::kMaxTempoChanges + 1];
+  const int n = airdaw::tempoSections(e->tempoMap(), e->metronome().bpm.load(), e->metronome().beatsPerBar.load(), sr_, sec);
+  return airdaw::sampleAtBar(sec, n, juce::jmax(0.0, b));
+}
+
 void Overview::mouseMove(const juce::MouseEvent& e) {
   if (ruler().expanded(0.f, 2.f).contains(e.position)) {
     setMouseCursor(markerAt(e.position) > 1 ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::PointingHandCursor);
     return;
   }
-  const bool nearEdge = loopOut_ > loopIn_ && (std::abs(e.position.x - xAt((double)loopIn_)) < 8.f || std::abs(e.position.x - xAt((double)loopOut_)) < 8.f);
-  setMouseCursor(nearEdge ? juce::MouseCursor::LeftRightResizeCursor : bar().contains(e.position) ? juce::MouseCursor::PointingHandCursor
-                                                                                                   : juce::MouseCursor::NormalCursor);
+  const bool inBar = bar().expanded(10.f, 4.f).contains(e.position);
+  const bool inside = inBar && loopOut_ > loopIn_ && e.position.x > xAt((double)loopIn_) && e.position.x < xAt((double)loopOut_);
+  setMouseCursor(inBar && edgeAt(e.position.x) ? juce::MouseCursor::LeftRightResizeCursor
+                 : inside ? juce::MouseCursor::DraggingHandCursor
+                 : bar().contains(e.position) ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
 }
 
 void Overview::mouseDown(const juce::MouseEvent& e) {
@@ -273,9 +297,14 @@ void Overview::mouseDown(const juce::MouseEvent& e) {
     if (m > 0) tempoDrag_ = m;  // click: edit (on release); drag: move (not bar 1)
     return;
   }
-  auto* en = ctx_.engine(); if (!en || !bar().expanded(0, 4).contains(e.position)) { drag_ = Drag::None; return; }
-  if (loopOut_ > loopIn_ && std::abs(e.position.x - xAt((double)loopIn_)) < 8.f) drag_ = Drag::LoopIn;
-  else if (loopOut_ > loopIn_ && std::abs(e.position.x - xAt((double)loopOut_)) < 8.f) drag_ = Drag::LoopOut;
+  auto* en = ctx_.engine(); if (!en || !bar().expanded(10, 4).contains(e.position)) { drag_ = Drag::None; return; }
+  const int edge = edgeAt(e.position.x);
+  if (edge == 1) drag_ = Drag::LoopIn;
+  else if (edge == 2) drag_ = Drag::LoopOut;
+  else if (!e.mods.isShiftDown() && !e.mods.isCommandDown() && loopOut_ > loopIn_ &&
+           e.position.x > xAt((double)loopIn_) && e.position.x < xAt((double)loopOut_)) {  // inside the region: move it, or a click
+    drag_ = Drag::Inside; dragAnchor_ = sampleAt(e.position.x); moveIn_ = loopIn_; moveOut_ = loopOut_;
+  }
   else if (e.mods.isShiftDown() || e.mods.isCommandDown()) {  // a new region: Ctrl snaps it to bars, Shift places it freely
     drag_ = Drag::NewLoop; dragAnchor_ = e.mods.isShiftDown() ? sampleAt(e.position.x) : snapToBar(sampleAt(e.position.x));
   }
@@ -292,6 +321,20 @@ void Overview::mouseDrag(const juce::MouseEvent& e) {
   }
   if (tempoDrag_ > 0) return;
   auto& tr = en->transport();
+  if (drag_ == Drag::Inside && e.getDistanceFromDragStart() > 3) drag_ = Drag::Move;
+  if (drag_ == Drag::Move) {
+    // The region moves along, keeping its length in bars: moved into a slower part it gets longer, and across a tempo or
+    // time-signature change each part is measured in its own bars. Its start snaps to bars (Shift: freely).
+    const double bars = barAt((double)moveOut_) - barAt((double)moveIn_);
+    double startBar = barAt(juce::jmax(0.0, (double)moveIn_ + (sampleAt(e.position.x) - dragAnchor_)));
+    if (!e.mods.isShiftDown()) startBar = std::round(startBar);
+    startBar = juce::jmax(0.0, startBar);
+    tr.loopIn = (juce::int64)std::llround(sampleAtBarPos(startBar));
+    tr.loopOut = (juce::int64)std::llround(sampleAtBarPos(startBar + bars));
+    sync();
+    return;
+  }
+  if (drag_ == Drag::Inside) return;
   // Loop edges snap to bars; holding Shift places them freely (fine tuning).
   const bool loopDrag = drag_ == Drag::NewLoop || drag_ == Drag::LoopIn || drag_ == Drag::LoopOut;
   const double s = loopDrag && !e.mods.isShiftDown() ? snapToBar(sampleAt(e.position.x)) : sampleAt(e.position.x), minLen = sr_ * 0.25;
@@ -311,6 +354,7 @@ void Overview::mouseUp(const juce::MouseEvent& e) {
     if (!tempoMoved_) editTempo(tempoDrag_, juce::Rectangle<int>((int)e.position.x - 2, (int)ruler().getY(), 4, (int)kRulerH));
     tempoDrag_ = -1; tempoMoved_ = false; return;
   }
+  if (en && drag_ == Drag::Inside) en->transport().seek((juce::int64)sampleAt(e.position.x));  // a click inside the region
   if (en && drag_ == Drag::NewLoop) {
     auto& tr = en->transport();
     if ((double)(tr.loopOut.load() - tr.loopIn.load()) < sr_ * 0.25) { tr.loopIn = 0; tr.loopOut = 0; tr.loopOn = false; }
