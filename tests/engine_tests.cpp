@@ -1092,6 +1092,9 @@ int main() {
     for (int i = 0; i < 4; ++i) { e.track(0).gainDb = -10.f - i; std::this_thread::sleep_for(std::chrono::milliseconds(1100)); as.tick(200 + 40 * i); }
     int count = 0; for (auto& f : std::filesystem::directory_iterator(dir + "/autosave")) count += f.path().extension() == ".airdaw";
     CHECK(count == 3, "rotation keeps newest 3, found %d", count);
+    CHECK(!std::filesystem::exists(p1) && !std::filesystem::exists(p2), "the oldest auto-saves are the ones replaced");
+    { AutoSaver big(e); big.configure({true, 30, 500}); CHECK(big.settings().keep == 500, "up to 999 kept (500 stays 500)");
+      big.configure({true, 30, 5000}); CHECK(big.settings().keep == 999, "more than 999 is capped"); }
     auto latest = AutoSaver::latestAutosave(dir + "/autosave", "Song"); Engine r(SR);
     CHECK(!latest.empty() && loadSession(r, latest).ok && std::fabs(r.track(0).gainDb - (-13.f)) < 1e-6f, "recover latest autosave");
     as.configure({false, 30, 3}); e.track(0).gainDb = -1.f; CHECK(as.tick(1000).empty() && as.tick(2000).empty(), "disabled saves nothing");

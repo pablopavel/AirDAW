@@ -42,7 +42,7 @@ std::vector<std::string> applyUndoState(Engine& e, const std::string& target, co
 struct AutoSaveSettings {
   bool enabled = false;
   int intervalSec = 300;  // 30 s .. 1 h
-  int keep = 10;          // rolling copies
+  int keep = 10;          // copies kept per project (1..999): a new one past that replaces the oldest
 };
 
 class AutoSaver {

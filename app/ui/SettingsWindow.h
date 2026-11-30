@@ -12,7 +12,7 @@ class SettingsContent : public juce::Component, private juce::Timer {
  public:
   SettingsContent(AppCtx& ctx) : ctx_(ctx), selector_(ctx.devices, 0, kMaxHardwareIns, 0, kMaxHardwareOuts, true, false, true, false), tempo_(ctx) {
     for (juce::Component* c : std::initializer_list<juce::Component*>{&selector_, &tone_, &bpm_, &tap_, &beats_, &countIn_, &level_,
-                                                                      &sound_, &tempo_, &autoSave_, &autoEvery_, &autoInfo_,
+                                                                      &sound_, &tempo_, &autoSave_, &autoEvery_, &autoInfo_, &autoKeep_,
                                                                       &cloud_, &cloudDir_, &cloudNow_, &cloudPath_, &cloudInfo_, &masterOut_})
       addAndMakeVisible(c);
     masterOut_.setTooltip("The outputs the master (the whole mix, the click and the monitor section) plays on; the other outputs stay silent");
@@ -41,6 +41,10 @@ class SettingsContent : public juce::Component, private juce::Timer {
     for (int i = 0; i < 6; ++i) autoEvery_.addItem(labels[i], i + 1);
     autoSave_.onClick = [this] { if (onAutoSave) onAutoSave(autoSave_.getToggleState(), autoEvery_.getSelectedId()); };
     autoEvery_.onChange = [this] { if (onAutoSave) onAutoSave(autoSave_.getToggleState(), autoEvery_.getSelectedId()); };
+    autoKeep_.setSliderStyle(juce::Slider::IncDecButtons); autoKeep_.setTextBoxStyle(juce::Slider::TextBoxLeft, false, 74, 26);
+    autoKeep_.setRange(1.0, 999.0, 1.0); autoKeep_.setTextValueSuffix(" kept");
+    autoKeep_.setTooltip("How many auto-saves each project keeps (type a number): once there are that many, each new one replaces the oldest");
+    autoKeep_.onValueChange = [this] { if (onAutoKeep) onAutoKeep((int)autoKeep_.getValue()); };
     autoInfo_.setColour(juce::Label::textColourId, Theme::dim());
     cloud_.setButtonText("Copy every save and auto-save to");
     cloud_.setTooltip("The project folder is copied into <folder>/AirDAW/<project>; your sync app (Google Drive, OneDrive, Dropbox) uploads it");
@@ -78,6 +82,8 @@ class SettingsContent : public juce::Component, private juce::Timer {
   std::function<void(bool on, int intervalId)> onAutoSave;
   std::function<juce::String()> autoSaveInfo;
   std::function<std::pair<bool, int>()> autoSaveState;
+  std::function<void(int)> onAutoKeep;
+  std::function<int()> autoKeep;
   std::function<void(bool)> onCloud;
   std::function<void()> onCloudFolder, onCloudNow;
   std::function<std::pair<bool, juce::String>()> cloudState;  // on, folder
@@ -96,6 +102,8 @@ class SettingsContent : public juce::Component, private juce::Timer {
     tone_.setToggleState(ctx_.bridge.testTone.load(), juce::dontSendNotification);
     if (autoSaveState) { auto [on, id] = autoSaveState(); autoSave_.setToggleState(on, juce::dontSendNotification);
                          autoEvery_.setSelectedId(id, juce::dontSendNotification); }
+    if (autoKeep && !autoKeep_.isMouseButtonDown() && !autoKeep_.hasKeyboardFocus(true))
+      autoKeep_.setValue(autoKeep(), juce::dontSendNotification);
     if (autoSaveInfo) autoInfo_.setText(autoSaveInfo(), juce::dontSendNotification);
     if (cloudState) {
       auto [on, dir] = cloudState();
@@ -149,7 +157,8 @@ class SettingsContent : public juce::Component, private juce::Timer {
     tempo_.setBounds(r.removeFromTop(tempo_.preferredHeight()).withTrimmedLeft(24));
     r.removeFromTop(22); autoY_ = r.getY(); r.removeFromTop(28);
     row = r.removeFromTop(28).withTrimmedLeft(8);
-    autoSave_.setBounds(row.removeFromLeft(150)); autoEvery_.setBounds(row.removeFromLeft(100));
+    autoSave_.setBounds(row.removeFromLeft(150)); autoEvery_.setBounds(row.removeFromLeft(100)); row.removeFromLeft(16);
+    autoKeep_.setBounds(row.removeFromLeft(170));
     autoInfo_.setBounds(r.removeFromTop(26).withTrimmedLeft(8));
     r.removeFromTop(22); cloudY_ = r.getY(); r.removeFromTop(28);
     row = r.removeFromTop(28).withTrimmedLeft(8);
@@ -176,6 +185,7 @@ class SettingsContent : public juce::Component, private juce::Timer {
   juce::TextButton tap_, cloudDir_, cloudNow_;
   juce::Slider bpm_, level_;
   juce::ComboBox beats_, countIn_, autoEvery_, sound_, masterOut_;
+  juce::Slider autoKeep_;
   juce::StringArray masterPairs_;
   TempoList tempo_;
   juce::Label autoInfo_, cloudInfo_, cloudPath_;

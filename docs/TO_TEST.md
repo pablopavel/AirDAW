@@ -87,6 +87,7 @@ newer (the workflow checks every Monday).
 ## Projects
 - [ ] Ctrl+S saves (Ctrl+Shift+S: Save As) after clicking any control, and from the drum machine window.
 - [ ] Double-clicking a .airdaw file opens that project; with AirDAW already open, it opens in the running window.
+- [ ] Auto-save "kept" number (Audio settings): type e.g. 3; after a 4th auto-save the project's autosave folder still has 3, the oldest gone; the number is remembered after a restart.
 - [ ] Cloud backup (Audio settings): Choose folder → My Drive (Google Drive for desktop running); Save → My Drive\AirDAW\<project> appears with the .airdaw, audio and autosave folders, and Drive uploads it.
 - [ ] Cloud backup: an auto-save is copied too; only changed files copy again ("up to date" when nothing changed); a save during recording copies after you stop.
 - [ ] Cloud backup: with Google Drive closed (or the folder gone) a save warns "Cloud backup failed"; the setting and folder are remembered after a restart.

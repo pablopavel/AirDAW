@@ -141,6 +141,7 @@ MainComponent::MainComponent(bool snapshotMode) : snapshotMode_(snapshotMode) {
   dockHeightIns_ = props_->getIntValue("dockHeightIns", 150);
   dockShown_ = props_->getBoolValue("dockShown", true);
   autoOn_ = props_->getBoolValue("autosaveOn", false);
+  autoKeep_ = juce::jlimit(1, 999, props_->getIntValue("autosaveKeep", 10));
   const int secs[] = {0, 60, 120, 300, 600, 900, 1800};
   const int savedSec = props_->getIntValue("autosaveSec", 300);
   for (int i = 1; i <= 6; ++i) if (secs[i] == savedSec) autoId_ = i;
@@ -283,6 +284,8 @@ void MainComponent::showAudioSettings() {
       c.onAutoSave = [this](bool on, int id) { autoOn_ = on; autoId_ = juce::jlimit(1, 6, id); applyAutoSaveSettings();
                                                 note(on ? "Auto-save on" : "Auto-save off"); };
       c.autoSaveState = [this] { return std::pair<bool, int>(autoOn_, autoId_); };
+      c.onAutoKeep = [this](int n) { autoKeep_ = juce::jlimit(1, 999, n); applyAutoSaveSettings(); };
+      c.autoKeep = [this] { return autoKeep_; };
       c.autoSaveInfo = [this] { return lastAutoSave_; };
       c.onCloud = [this](bool on) {
         if (on && !cloudDir_.isDirectory()) { chooseCloudFolder(); return; }  // turned on once a folder is picked
@@ -618,11 +621,11 @@ void MainComponent::setListen(bool on) {
 void MainComponent::applyAutoSaveSettings() {
   const int secs[] = {0, 60, 120, 300, 600, 900, 1800};
   airdaw::AutoSaveSettings s;
-  s.enabled = autoOn_; s.intervalSec = secs[juce::jlimit(1, 6, autoId_)]; s.keep = 10;
+  s.enabled = autoOn_; s.intervalSec = secs[juce::jlimit(1, 6, autoId_)]; s.keep = autoKeep_;
   if (autoSaver_) autoSaver_->configure(s);
   if (!s.enabled) lastAutoSave_ = "Auto-save is off";
   else if (!lastAutoSave_.startsWith("Last auto-save")) lastAutoSave_ = "No auto-save yet for " + sessionName() + " (first one after the interval)";
-  if (!snapshotMode_) { props_->setValue("autosaveOn", s.enabled); props_->setValue("autosaveSec", s.intervalSec); props_->saveIfNeeded(); }
+  if (!snapshotMode_) { props_->setValue("autosaveOn", s.enabled); props_->setValue("autosaveSec", s.intervalSec); props_->setValue("autosaveKeep", s.keep); props_->saveIfNeeded(); }
 }
 
 // ---------------------------------------------------------------- cloud backup

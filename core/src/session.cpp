@@ -542,7 +542,7 @@ std::vector<std::string> applyUndoState(Engine& e, const std::string& target, co
 }
 
 void AutoSaver::configure(const AutoSaveSettings& s) {
-  s_ = s; s_.intervalSec = std::clamp(s_.intervalSec, 30, 3600); s_.keep = std::clamp(s_.keep, 1, 100);
+  s_ = s; s_.intervalSec = std::clamp(s_.intervalSec, 30, 3600); s_.keep = std::clamp(s_.keep, 1, 999);
 }
 void AutoSaver::setLocation(const std::string& dir, const std::string& base) { dir_ = dir; base_ = base; haveHash_ = false; last_ = -1; }
 

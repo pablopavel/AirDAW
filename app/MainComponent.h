@@ -195,7 +195,7 @@ class MainComponent : public juce::Component, public juce::DragAndDropContainer,
   bool metroDefaulted_ = false;  // the remembered click settings went onto the first engine
   std::shared_ptr<juce::FileChooser> chooser_;
   bool recoveryChecked_ = false, audioRunning_ = false;
-  bool autoOn_ = false; int autoId_ = 3;
+  bool autoOn_ = false; int autoId_ = 3, autoKeep_ = 10;  // autoKeep_: auto-saves kept per project
   juce::String lastAutoSave_, initError_, status_, notice_;
   // Cloud backup (Audio settings): each save / auto-save is copied into a synced folder (CloudBackup.h).
   CloudBackup cloud_;
