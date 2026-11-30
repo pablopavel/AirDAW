@@ -6,6 +6,11 @@ When something works, it is removed from this list; when it doesn't, it gets a n
 Last updated: 2026-11-29
 
 ## Mixer extras
+- [ ] Remove track (under Add track): removes the highest-numbered track with no recorded takes (cleared, so it doesn't come back by itself; Ctrl+Z undoes it); with every track holding takes it says so; the last track stays. In Mixer full screen the column is a full strip wide and the buses line up with the channels above.
+- [ ] Mixer full screen (the corner button on the MASTER name plate): only the deck, the overview and the channels show, the strips in two rows (one row when the window is too short); the button again, METERS, or opening a channel's inserts goes back.
+- [ ] Insert panel divider (between the panel and the mixer): drag to resize it, in normal and Listen mode; double-click returns it to its own height; the height is kept after a restart.
+- [ ] Folding the mixer: drag the insert divider down (or the meter divider up) until the mixer is under ~200 px: it folds away and the panel you drag takes the room; dragging either divider back brings it out. Without dragging (opening the insert panel, a smaller window) the mixer never folds by itself.
+- [ ] Display > Scale: 50-200 % in steps of 5; drag and let go, mouse wheel, click the value and type (e.g. 85), double-click the slider for 100 %; the whole window (and the drum, export, settings windows) follows and the choice is kept after a restart.
 - [ ] Channel polarity (⌀) on tracks and buses: flips the sound; takes recorded with ⌀ on play back normally.
 - [ ] Tap tempo (deck button and Audio settings) with the click on.
 

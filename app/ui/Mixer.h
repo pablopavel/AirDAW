@@ -3,6 +3,7 @@
 #include <array>
 #include <memory>
 #include <vector>
+#include "Deck.h"
 #include "Strip.h"
 
 namespace ui {
@@ -17,6 +18,13 @@ class Mixer : public juce::Component {
   int tracksShown() const { return shown_; }
   // Listen mode: only the master strip, larger readouts (mockup body.listen).
   void setListenMode(bool on) { listen_ = on; view_.setVisible(!on); master_.setListenLayout(on); resized(); }
+  // Full screen mixer: the strips wrap into two rows (when there is height for them). The button on the master strip
+  // asks for it (onFullToggle); MainComponent hides the other panels and calls setFull.
+  void setFull(bool on) { twoRows_ = on; full_.setIcon(on ? IconKey::Contract : IconKey::Expand);
+                          full_.setTooltip(on ? "Back to the normal view" : "Mixer full screen: just the deck, the song overview and the channels, in two rows");
+                          relayout(); }
+  bool full() const { return twoRows_; }
+  std::function<void()> onFullToggle;
   MasterStrip& master() { return master_; }
   void restyle();  // the Buttons option changed: strips lay their rows out again
   // Removed tracks: their strips are hidden (the track itself is cleared by the caller). "Add track" brings back the
@@ -43,10 +51,12 @@ class Mixer : public juce::Component {
   juce::Component content_;
   std::vector<std::unique_ptr<Strip>> tracks_, buses_;
   std::unique_ptr<Strip> drums_;  // the drum machine: fixed, first
-  juce::TextButton add_;
+  juce::TextButton add_, remove_;  // the Add track / Remove track column
+  void removeEmptyTrack();
   MasterStrip master_;
   int shown_ = 8;
-  bool listen_ = false;
+  bool listen_ = false, twoRows_ = false;
+  IconKey full_{IconKey::Expand};
 };
 
 }  // namespace ui

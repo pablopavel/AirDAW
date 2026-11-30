@@ -70,11 +70,25 @@ DisplayPanel::DisplayPanel() {
     s.onPick = [](int k) { auto& t = T(); t.hue = (float)Theme::kAccentHues[k]; t.changed(); };
     content_.addAndMakeVisible(s);
   }
-  scale_.setRange(100.0, 200.0, 25.0);
+  // 50..200 % in steps of 5: drag (applied when you let go), the mouse wheel, or type a number in the value.
+  auto applyScale = [](int pct) { auto& t = T(); pct = juce::jlimit(50, 200, pct); if (pct != t.scalePct) { t.scalePct = pct; t.changed(); } };
+  scale_.setRange(50.0, 200.0, 5.0);
   scale_.setMouseDragSensitivity(600);  // low sensitivity, as the design asks
-  scale_.onValueChange = [this] { scaleVal_.setText(juce::String((int)scale_.getValue()) + "%", juce::dontSendNotification); };
-  scale_.onDragEnd = [this] { auto& t = T(); t.scalePct = (int)scale_.getValue(); t.changed(); };
-  scale_.setTooltip("Scales the whole window. Applied when you let go of the slider.");
+  scale_.setDoubleClickReturnValue(true, 100.0);
+  scale_.onValueChange = [this, applyScale] {
+    scaleVal_.setText(juce::String((int)scale_.getValue()) + "%", juce::dontSendNotification);
+    if (!scale_.isMouseButtonDown()) applyScale((int)scale_.getValue());  // wheel, keys, double-click
+  };
+  scale_.onDragEnd = [this, applyScale] { applyScale((int)scale_.getValue()); };
+  scale_.setTooltip("Scales the whole window (50-200 %). Drag and let go, use the mouse wheel, or click the value to type one; "
+                    "double-click the slider for 100 %.");
+  scaleVal_.setEditable(true);
+  scaleVal_.setTooltip("Click to type a scale (50-200)");
+  scaleVal_.onTextChange = [this, applyScale] {
+    const int v = juce::roundToInt(scaleVal_.getText().retainCharacters("0123456789.").getFloatValue());
+    applyScale(v > 0 ? (int)std::lround(v / 5.0) * 5 : T().scalePct);
+    syncFromTheme();
+  };
   content_.addAndMakeVisible(scale_);
   scaleVal_.setJustificationType(juce::Justification::centredRight);
   scaleVal_.setFont(Theme::monoFont(12.f));

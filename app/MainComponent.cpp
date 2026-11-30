@@ -10,6 +10,8 @@ using ui::T;
 // The Hit Record Meter is always the last master insert: it measures the master after every other effect.
 static constexpr int kMeterSlot = airdaw::kMaxInserts - 1;
 static constexpr int kFooterH = 26, kOverviewH = 100, kMixerMin = 380, kInsertsMin = 150, kDockMin = 150;
+static constexpr int kMixerFold = 200;  // a mixer squeezed below this folds away (the panel being dragged takes the room)
+static constexpr int kDivH = 14;        // a divider's height
 
 // Recreates hosted plugins from session ids ("vst3:<path>"); Airwindows effects are built in.
 static std::unique_ptr<airdaw::InsertProcessor> pluginFactory(const std::string& id, double sr) {
@@ -70,11 +72,14 @@ MainComponent::MainComponent(bool snapshotMode) : snapshotMode_(snapshotMode) {
   ctx_.note = [this](const juce::String& s) { note(s); };
   ctx_.requireAudio = [this](const char* w) { return requireAudio(w); };
   ctx_.showInserts = [this](int ch, int slot) {
+    if (mixer_.full()) { mixer_.setFull(false); resized(); }  // the insert panel needs the normal view
     if (inserts_.isVisible() && inserts_.channel() == ch && slot < 0) { inserts_.close(); return; }
     inserts_.show(ch, slot);
   };
   ctx_.removeTrack = [this](int t) { removeTrack(t); };
+  ctx_.clearTrack = [this](int t) { clearAndHideTrack(t); };
   ctx_.duplicateTrack = [this](int t) { duplicateTrack(t); };
+  mixer_.onFullToggle = [this] { mixer_.setFull(!mixer_.full()); resized(); };
   ctx_.showDrums = [this] { showDrums(); };
   ctx_.drumsOpen = [this] { return drumWin_ != nullptr; };
   ctx_.undoStep = [this](bool redo) { undoStep(redo); };
@@ -109,7 +114,11 @@ MainComponent::MainComponent(bool snapshotMode) : snapshotMode_(snapshotMode) {
   deck_.onProject = [this] { showProjectMenu(); };
   deck_.onAudio = [this] { showAudioSettings(); };
   deck_.onDisplay = [this] { toggleDisplayPanel(); };
-  deck_.onMeters = [this] { dockShown_ = !dockShown_; props_->setValue("dockShown", dockShown_); resized(); };
+  deck_.onMeters = [this] {
+    if (mixer_.full()) { mixer_.setFull(false); dockShown_ = true; }  // from Mixer full screen: back, with the meters
+    else dockShown_ = !dockShown_;
+    props_->setValue("dockShown", dockShown_); resized();
+  };
   deck_.onFull = [] { ui::fullscreen::toggle(); };
   dock_.onLoadMeter = [this] { chooseMeterPlugin(); };
   dock_.setMeterSource([this]() -> ui::HitMeterAnalyzer* { return hub_ ? hub_->hitMeter() : nullptr; });
@@ -119,12 +128,24 @@ MainComponent::MainComponent(bool snapshotMode) : snapshotMode_(snapshotMode) {
   splitter_.current = [this] { return dock_.isVisible() ? dock_.getHeight() + 10 : inserts_.isVisible() ? dockHeightIns_ : dockHeight_; };
   splitter_.onDrag = [this](int h) {
     h = juce::jlimit(kDockMin, 1400, h);
+    lastDragIns_ = false;
     if (inserts_.isVisible()) { dockHeightIns_ = h; props_->setValue("dockHeightIns", h); }
     else { dockHeight_ = h; props_->setValue("dockHeight", h); }
     resized();
   };
-  splitter_.onDragState = [this](bool on) { dock_.setLiveResize(on); };
-  splitter_.setTooltip("Drag to resize the meter section");
+  splitter_.onDragState = [this](bool on) { dock_.setLiveResize(on); dividerDrag_ = on; };
+  splitter_.setTooltip("Drag to resize the meter section (drag it up far enough and the mixer folds away)");
+  // The insert panel's divider: dragging down makes the panel taller (it starts from its height on screen).
+  insSplit_.current = [this] { return -inserts_.getHeight(); };
+  insSplit_.onDrag = [this](int h) {
+    insHeight_ = juce::jlimit(kInsertsMin, 2000, -h); lastDragIns_ = true;
+    props_->setValue("insertsHeight", insHeight_);
+    resized();
+  };
+  insSplit_.onDragState = [this](bool on) { dividerDrag_ = on; };
+  insSplit_.onDoubleClick = [this] { insHeight_ = 0; props_->setValue("insertsHeight", 0); resized(); };
+  insSplit_.setTooltip("Drag to resize the insert panel (drag it down far enough and the mixer folds away); double-click: as tall as it needs");
+  addChildComponent(insSplit_);
   display_.setVisible(false);
   pluginsPanel_.setVisible(false);
   for (juce::Component* c : std::initializer_list<juce::Component*>{&deck_, &overview_, &inserts_, &mixer_, &splitter_, &dock_})
@@ -139,6 +160,7 @@ MainComponent::MainComponent(bool snapshotMode) : snapshotMode_(snapshotMode) {
 
   dockHeight_ = props_->getIntValue("dockHeight", 439);
   dockHeightIns_ = props_->getIntValue("dockHeightIns", 150);
+  insHeight_ = props_->getIntValue("insertsHeight", 0);
   dockShown_ = props_->getBoolValue("dockShown", true);
   autoOn_ = props_->getBoolValue("autosaveOn", false);
   autoKeep_ = juce::jlimit(1, 999, props_->getIntValue("autosaveKeep", 10));
@@ -346,7 +368,8 @@ void MainComponent::resized() {
   auto r = getLocalBounds().reduced(T().trimW(), 0).withTrimmedBottom(T().railH() + kFooterH);
   deck_.setBounds(r.removeFromTop(deck_.preferredHeight(r.getWidth())));
   overview_.setBounds(r.removeFromTop(getHeight() >= 950 ? kOverviewH : 70));  // short windows: slimmer overview
-  takes_.setVisible(takes_.wanted());
+  const bool mixFull = mixer_.full() && !listen_;  // Mixer full screen: the deck, the overview and the channels only
+  takes_.setVisible(takes_.wanted() && !mixFull);
   if (takes_.isVisible()) takes_.setBounds(r.removeFromTop(ui::TakesBar::kHeight));
   if (display_.isVisible())
     display_.setBounds(r.getRight() - ui::DisplayPanel::kWidth - 16, deck_.getBottom() - 6, ui::DisplayPanel::kWidth,
@@ -356,27 +379,49 @@ void MainComponent::resized() {
                             juce::jmin(pluginsPanel_.preferredHeight(), getHeight() - deck_.getBottom() - 20));
   r = r.reduced(12, 0);
   r.removeFromTop(10);
-  // Space is shared mixer-first (it keeps kMixerMin). Without the insert panel the dock gets its height. With it, the
-  // dock keeps a height of its own (dragged there; by default what the panel leaves, at least kDockMin) and the panel
-  // gets the rest up to what it needs (it scrolls when it gets less).
+  // Insert panel (top), mixer, meter dock (bottom), with a divider between each. The panel and the dock have the
+  // heights dragged there (the panel by default as tall as it needs, the dock its own height with and without the
+  // panel); the mixer gets the rest, and folds away when that is under kMixerFold (the panel last dragged takes it).
+  if (mixFull) {
+    inserts_.setBounds({}); insSplit_.setVisible(false); dock_.setVisible(false); splitter_.setVisible(false); listenRow_.setVisible(false);
+    mixer_.setVisible(true); mixer_.setBounds(r.withTrimmedBottom(10));
+    deck_.metersBtn.setToggleState(false, juce::dontSendNotification);
+    return;
+  }
+  const bool insOn = inserts_.isVisible(), dockOn = dockShown_ && !listen_;
   const int avail = r.getHeight() - 10;
   int ins = 0, dock = 0;
-  if (inserts_.isVisible()) {
-    const int insPref = inserts_.preferredHeight();
-    if (dockShown_) {
-      int want = dockHeightIns_ > 0 ? dockHeightIns_ : juce::jmin(dockHeight_, avail - kMixerMin - insPref - 24);
-      dock = juce::jmin(juce::jmax(kDockMin, want), avail - kMixerMin - kInsertsMin - 24);
-      if (dock < kDockMin) dock = 0;
+  if (listen_) {  // Listen mode: the panel over the master and the tools (they keep 330 px)
+    if (insOn) ins = juce::jlimit(kInsertsMin, juce::jmax(kInsertsMin, avail - kDivH - 330), insHeight_ > 0 ? insHeight_ : inserts_.preferredHeight());
+  } else {
+    const int room = avail - (insOn ? kDivH : 0) - (dockOn ? kDivH : 0);
+    if (dockOn) dock = juce::jmax(kDockMin, insOn ? (dockHeightIns_ > 0 ? dockHeightIns_ : 150) : dockHeight_);
+    if (insOn) ins = insHeight_ > 0 ? insHeight_ : juce::jlimit(kInsertsMin, juce::jmax(kInsertsMin, room - dock - kMixerMin), inserts_.preferredHeight());
+    // While a divider is dragged, the mixer may get smaller (that becomes its minimum, down to kMixerFold) or fold away;
+    // otherwise (a smaller window, a panel opening) the panels give way so it keeps its minimum.
+    if (dividerDrag_ && (insOn || dockOn)) {
+      const int want = room - ins - dock;
+      mixerFolded_ = want < kMixerFold;
+      mixerMin_ = juce::jlimit(kMixerFold, kMixerMin, want);
     }
-    ins = juce::jmin(insPref, juce::jmax(kInsertsMin, avail - kMixerMin - 10 - (dock > 0 ? dock + 14 : 0)));
-  } else if (dockShown_) {
-    dock = juce::jmin(dockHeight_, avail - kMixerMin - 14);
-    if (dock < kDockMin) dock = 0;
+    if (!insOn && !dockOn) mixerFolded_ = false;
+    const int keep = mixerFolded_ ? 0 : mixerMin_;
+    if (ins + dock > room - keep) {  // too tall together: the one not being dragged gives way first
+      int over = ins + dock - (room - keep);
+      auto give = [&](int& h, int mn) { const int d = juce::jmin(over, juce::jmax(0, h - mn)); h -= d; over -= d; };
+      if (lastDragIns_) { give(dock, kDockMin); give(ins, kInsertsMin); } else { give(ins, insOn ? kInsertsMin : 0); give(dock, kDockMin); }
+      if (over > 0 && dockOn && room - ins < kMixerFold + kDockMin) dock = 0;  // a very short window: the dock goes
+    }
+    if (mixerFolded_) {  // the mixer folds away: the panel last dragged takes the room
+      const int mixer = room - ins - dock;
+      if (insOn && (lastDragIns_ || !dockOn)) ins += mixer; else if (dockOn) dock += mixer; else ins += mixer;
+    }
   }
-  if (inserts_.isVisible()) { inserts_.setBounds(r.removeFromTop(ins)); r.removeFromTop(10); }
+  insSplit_.setVisible(insOn);
+  if (insOn) { inserts_.setBounds(r.removeFromTop(ins)); insSplit_.setBounds(r.removeFromTop(kDivH)); }
   listenRow_.setVisible(listen_);
   if (listen_) {  // Listen mode: big master left; reference suite top right; every other tool in a row below
-    mixer_.setBounds(r.removeFromLeft(390)); r.removeFromLeft(12);
+    mixer_.setVisible(true); mixer_.setBounds(r.removeFromLeft(390)); r.removeFromLeft(12);
     listenRow_.setBounds(r.removeFromBottom(juce::jlimit(210, 300, r.getHeight() * 2 / 5)).withTrimmedBottom(10));
     r.removeFromBottom(10);
     dock_.setVisible(true); splitter_.setVisible(false); dock_.setBounds(r);
@@ -385,9 +430,10 @@ void MainComponent::resized() {
   }
   if (dock > 0) {
     dock_.setVisible(true); splitter_.setVisible(true);
-    dock_.setBounds(r.removeFromBottom(dock).withTrimmedBottom(10)); splitter_.setBounds(r.removeFromBottom(14));
+    dock_.setBounds(r.removeFromBottom(dock).withTrimmedBottom(10)); splitter_.setBounds(r.removeFromBottom(kDivH));
   } else { dock_.setVisible(false); splitter_.setVisible(false); }
   deck_.metersBtn.setToggleState(dockShown_, juce::dontSendNotification);
+  mixer_.setVisible(r.getHeight() >= kMixerFold / 2);  // folded away: the dividers stay, drag one back to bring it out
   mixer_.setBounds(r);
 }
 
@@ -1702,6 +1748,14 @@ void MainComponent::runScenario(const juce::String& nameIn) {
       juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw-drumrec.txt").replaceWithText(*out);
     });
   }
+  if (name == "scale60") { T().scalePct = 60; T().changed(); runScenario("takes"); }  // test hook: the window at 60 %
+  if (name == "split" || name == "split-fold" || name == "split-listen") {  // test hook: the insert panel's divider (tall panel; mixer folded; Listen)
+    inserts_.show(0, 0);
+    insHeight_ = name == "split" ? 420 : 900; lastDragIns_ = true; mixerFolded_ = name == "split-fold";
+    if (name == "split-listen") setListen(true);
+    resized();
+  }
+  if (name == "mixfull") { runScenario("takes"); for (int i = 0; i < 6; ++i) mixer_.claimTrack(); mixer_.setFull(true); resized(); }  // test hook: Mixer full screen, 14 tracks
   if (name == "perf") {  // test hook: the main timer's cost over 4 s, and the paint cost, to %TEMP%/airdaw-perf.txt
     perfSum_ = perfMax_ = 0; perfN_ = 0;
     snapHoldUntil_ = juce::Time::getMillisecondCounter() + 4500;

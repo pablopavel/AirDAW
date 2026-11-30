@@ -151,6 +151,12 @@ class MainComponent : public juce::Component, public juce::DragAndDropContainer,
   void togglePluginsPanel();
   bool pluginsChecked_ = false;
   ui::Divider splitter_{false};  // between the mixer and the meter dock
+  ui::Divider insSplit_{false};  // between the insert panel and the mixer (Listen mode: the master and the tools)
+  int insHeight_ = 0;            // the insert panel's dragged height (0: as tall as it needs)
+  bool lastDragIns_ = false;     // which divider moved last: it gets the room when the mixer folds away
+  bool dividerDrag_ = false;     // a divider is being dragged right now
+  bool mixerFolded_ = false;     // dragged until the mixer folded away
+  int mixerMin_ = 380;           // the mixer's minimum: 380, or less after you dragged it smaller (down to 200)
   std::unique_ptr<ui::SettingsWindow> settings_;
   std::unique_ptr<PluginWindow> pluginWindow_;
   std::unique_ptr<ui::PluginInfoWindow> pluginInfo_;

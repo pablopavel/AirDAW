@@ -13,7 +13,7 @@ class Theme : public juce::ChangeBroadcaster {
   // --- user settings (persisted) ---
   float hue = 37.f;   // accent hue in degrees; 37 = the mockup's amber
   float glow = 1.f;   // 0 Off, 0.5 Soft, 1 Normal (default), 1.6 Strong, 2.4 Max
-  int scalePct = 100; // 100..200 in steps of 25
+  int scalePct = 100; // 50..200 in steps of 5
   // Display-panel options. Values are the mockup's option ids (see Theme.cpp).
   juce::String panel = "oled", faceplate = "matte", tint = "charcoal", corners = "sharp", knobs = "ivory",
                faders = "cream", vuFace = "cream", readouts = "accent", typeface = "industrial", trimMat = "wood",

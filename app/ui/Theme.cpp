@@ -83,7 +83,7 @@ void Theme::resetLook() { applyPreset("amber"); scalePct = 100; pixelShift = tru
 void Theme::load(juce::PropertiesFile& p) {
   hue = (float)p.getDoubleValue("look.hue", 37.0);
   glow = juce::jlimit(0.f, 2.4f, (float)p.getDoubleValue("look.glow", 1.0));
-  scalePct = juce::jlimit(100, 200, p.getIntValue("look.scale", 100));
+  scalePct = juce::jlimit(50, 200, p.getIntValue("look.scale", 100));
   for (auto& o : kOpts) {
     const juce::String k = juce::String("look.") + o.key;
     if (p.containsKey(k)) setOption(o.key, p.getValue(k));

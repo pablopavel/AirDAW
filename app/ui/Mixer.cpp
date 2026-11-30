@@ -29,11 +29,18 @@ Mixer::Mixer(AppCtx& ctx) : ctx_(ctx), master_(ctx) {
     if (shown_ < airdaw::kMaxTracks) { ++shown_; relayout(); }
   };
   content_.addAndMakeVisible(add_);
+  remove_.getProperties().set("kind", "flat");
+  remove_.setTooltip("Remove the highest-numbered track that has no recorded takes (its inserts and settings are cleared; Ctrl+Z undoes it)");
+  remove_.onClick = [this] { removeEmptyTrack(); };
+  content_.addAndMakeVisible(remove_);
   view_.setViewedComponent(&content_, false);
   view_.setScrollBarsShown(false, true);
   view_.setScrollBarThickness(9);
   addAndMakeVisible(view_);
   addAndMakeVisible(master_);
+  full_.setTooltip("Mixer full screen: just the deck, the song overview and the channels, in two rows");
+  full_.onClick = [this] { if (onFullToggle) onFullToggle(); };
+  addAndMakeVisible(full_);
 }
 
 // A track is "in use" if anything about it differs from a fresh track.
@@ -62,28 +69,48 @@ void Mixer::sync() {
 }
 
 void Mixer::relayout() {
-  const int h = juce::jmax(200, view_.getHeight() - (view_.isHorizontalScrollBarShown() ? view_.getScrollBarThickness() : 0));
-  int x = 0, visible = 0;
-  drums_->setBounds(x, 0, Strip::kWidth, h); x += Strip::kWidth;
+  const int full = juce::jmax(200, view_.getHeight() - (view_.isHorizontalScrollBarShown() ? view_.getScrollBarThickness() : 0));
+  const bool two = twoRows_ && full >= 2 * 300;  // two rows only when each still gets a usable fader
+  const int h = two ? full / 2 : full;
+  // the strips in order (drum machine, tracks, Add track, buses), wrapped into a second row halfway in full screen
+  struct Item { juce::Component* c; int w; bool add; };
+  std::vector<Item> items;
+  items.push_back({drums_.get(), Strip::kWidth, false});
+  int visible = 0;
   for (int t : order_) {
     auto& s = *tracks_[(size_t)t];
     const bool show = t < shown_ && !removed_[(size_t)t];
     s.setVisible(show);
-    if (show) { s.setBounds(x, 0, Strip::kWidth, h); x += Strip::kWidth; ++visible; }
+    if (show) { items.push_back({&s, Strip::kWidth, false}); ++visible; }
   }
-  add_.setVisible(visible < airdaw::kMaxTracks);
-  if (add_.isVisible()) {
-    add_.setButtonText(juce::String(juce::CharPointer_UTF8("\xef\xbc\x8b Add track\n")) + juce::String(visible) + "/24");
-    add_.setBounds(x + 8, 8, 74, h - 16); x += 90;
+  // the Add track / Remove track column (a full strip wide in full screen, so the strips after it stay on the grid)
+  add_.setEnabled(visible < airdaw::kMaxTracks);
+  add_.setButtonText(juce::String(juce::CharPointer_UTF8("\xef\xbc\x8b Add track\n")) + juce::String(visible) + "/24");
+  remove_.setButtonText(juce::String(juce::CharPointer_UTF8("\xe2\x88\x92 Remove\ntrack")));
+  remove_.setEnabled(visible > 1);
+  items.push_back({&add_, two ? Strip::kWidth : 90, true});
+  for (int b : busOrder_) items.push_back({buses_[(size_t)(b - 100)].get(), Strip::kWidth, false});
+  const size_t firstRow = (items.size() + 1) / 2;  // two rows: the first half of the columns on top
+  int x = 0, y = 0, widest = 0;
+  for (size_t i = 0; i < items.size(); ++i) {
+    auto& it = items[i];
+    if (two && i == firstRow) { widest = juce::jmax(widest, x); x = 0; y = h; }  // the second row
+    if (it.add) {  // Add track on top, Remove track under it
+      const auto col = juce::Rectangle<int>(x + 8, y + 8, it.w - 16, h - 16);
+      add_.setBounds(col.withHeight(col.getHeight() / 2 - 4));
+      remove_.setBounds(col.withTrimmedTop(col.getHeight() / 2 + 4));
+    } else it.c->setBounds(x, y, it.w, h);
+    x += it.w;
   }
-  for (int b : busOrder_) { buses_[(size_t)(b - 100)]->setBounds(x, 0, Strip::kWidth, h); x += Strip::kWidth; }
-  content_.setSize(x, h);
+  content_.setSize(juce::jmax(widest, x), two ? 2 * h : h);
 }
 
 void Mixer::resized() {
   auto r = getLocalBounds();
+  full_.setVisible(!listen_);
   if (listen_) { master_.setBounds(r); return; }
   master_.setBounds(r.removeFromRight(MasterStrip::kWidth));
+  full_.setBounds(master_.getRight() - 34, master_.getY() + 8, 24, 22);
   view_.setBounds(r);
   relayout();
   // Re-run once the scrollbar visibility is known (it changes the usable height).
@@ -109,6 +136,20 @@ void Mixer::setRemovedTracks(const juce::var& list) {
   if (auto* a = list.getArray())
     for (auto& v : *a) { const int t = (int)v; if (t >= 0 && t < airdaw::kMaxTracks) removed_[(size_t)t] = true; }
   relayout();
+}
+
+// Remove track: the highest-numbered shown track that has no recorded takes (one always stays).
+void Mixer::removeEmptyTrack() {
+  auto* e = ctx_.engine(); if (!e) return;
+  int shownNow = 0; for (int t = 0; t < shown_; ++t) shownNow += !removed_[(size_t)t];
+  if (shownNow <= 1) { ctx_.note("The last track stays"); return; }
+  for (int t = shown_ - 1; t >= 0; --t)
+    if (!removed_[(size_t)t] && e->numTakes(t) == 0) {
+      if (e->transport().recording.load() && e->track(t).armed.load()) continue;  // never one that is recording
+      if (ctx_.clearTrack) ctx_.clearTrack(t);
+      return;
+    }
+  ctx_.note("Every track has recorded takes: remove one from its name's right-click menu instead");
 }
 
 juce::var Mixer::removedTracks() const {

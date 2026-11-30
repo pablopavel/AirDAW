@@ -56,6 +56,8 @@ class Divider : public juce::Component, public juce::SettableTooltipClient, priv
   std::function<int()> current;          // the size being dragged, read when the drag starts
   std::function<void(int)> onDrag;       // new size: start + horizontal distance, or start - vertical distance
   std::function<void(bool)> onDragState; // true when a drag starts, false when it ends
+  std::function<void()> onDoubleClick;
+  void mouseDoubleClick(const juce::MouseEvent&) override { if (onDoubleClick) onDoubleClick(); }
   void paint(juce::Graphics&) override;
   void mouseDown(const juce::MouseEvent&) override;
   void mouseDrag(const juce::MouseEvent&) override;
