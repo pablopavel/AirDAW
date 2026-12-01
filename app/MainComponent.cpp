@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "PluginCatalog.h"
 #include "ui/FullScreen.h"
 #include "Vst3Insert.h"
 #include "airdaw/render.h"
@@ -15,9 +16,8 @@ static constexpr int kDivH = 14;        // a divider's height
 
 // Recreates hosted plugins from session ids ("vst3:<path>"); Airwindows effects are built in.
 static std::unique_ptr<airdaw::InsertProcessor> pluginFactory(const std::string& id, double sr) {
-  if (id.rfind("vst3:", 0) != 0) return nullptr;
   juce::String err;
-  return Vst3Insert::load(juce::File(juce::String(id.substr(5))), sr, err);
+  return Vst3Insert::fromSessionId(id, sr, err);
 }
 
 std::unique_ptr<juce::PropertiesFile> MainComponent::makeProps(bool snapshot) {
@@ -80,8 +80,18 @@ MainComponent::MainComponent(bool snapshotMode) : snapshotMode_(snapshotMode) {
   ctx_.clearTrack = [this](int t) { clearAndHideTrack(t); };
   ctx_.duplicateTrack = [this](int t) { duplicateTrack(t); };
   mixer_.onFullToggle = [this] { mixer_.setFull(!mixer_.full()); resized(); };
-  ctx_.showDrums = [this] { showDrums(); };
-  ctx_.drumsOpen = [this] { return drumWin_ != nullptr; };
+  ctx_.showMidi = [this](int m) { showMidi(m); };
+  ctx_.openMidi = [this] { return midiWin_ ? midiWinTrack_ : -1; };
+  ctx_.removeMidi = [this](int m) { removeMidiTrack(m); };
+  mixer_.onMidiChanged = [this] { setProjectValue("midiTracks", mixer_.midiTracks()); };
+  mixer_.onAddMidi = [this](int m) {  // a fresh MIDI track: a drum machine with the first kit, its window open
+    auto* e = bridge_.engine(); if (!e) return;
+    e->resetMidiTrack(m);
+    for (int i = 0; i < airdaw::kDrumPads; ++i) e->pad(m, i).midiNote = airdaw::defaultDrumNote(i);
+    airdaw::loadDrumKit(*e, m, airdaw::synthKits().front().name);
+    note("Added " + juce::String(e->midiChannel(m).name) + ": a drum machine (switch it to an instrument in its window)");
+    if (midiWinTrack_ != m) showMidi(m);
+  };
   ctx_.undoStep = [this](bool redo) { undoStep(redo); };
   ctx_.save = [this](bool as) { saveSession(as); };
   ctx_.projectFolder = [this] { return sessionFolder(); };
@@ -198,11 +208,15 @@ MainComponent::MainComponent(bool snapshotMode) : snapshotMode_(snapshotMode) {
     h.setProjectValue = [this](const juce::String& k, const juce::var& v) { setProjectValue(k, v); };
     h.note = [this](const juce::String& s) { note(s); };
     h.changed = [this] { midiChanged(); };
-    h.drumNote = [this](int note, float vel, int pad, juce::int64 pos) {  // recorded here even with the window closed
-      if (drumWin_) { drumWin_->content().midiNote(note, vel, pad, pos); return; }
-      if (auto* e = bridge_.engine(); e && pad >= 0) {
-        const double grid = props_->getBoolValue("drums.inputQuantise", true) ? (std::array<double, 6>{1.0, 0.5, 0.25, 0.125, 1.0 / 3.0, 1.0 / 6.0})[(size_t)juce::jlimit(1, 6, props_->getIntValue("drums.grid", 3)) - 1] : 0.0;
-        ui::recordDrumHit(*e, pad, vel, pos, grid, 0);
+    h.drumNote = [this](int note, float vel, int, juce::int64 pos) {  // the MIDI input on the target MIDI tracks: recorded here
+      auto* e = bridge_.engine(); if (!e) return;
+      const double grid = recordGrid();
+      for (int m = 0; m < airdaw::kMidiTracks; ++m) {
+        if (!(midiTargets_ & (1u << m))) continue;
+        if (e->midiKind(m) == airdaw::kMidiInstrument) ui::recordMidiNote(*e, m, note, vel, pos, grid, 0);
+        else if (vel > 0.f)
+          for (int p = 0; p < airdaw::kDrumPads; ++p) if (e->pad(m, p).midiNote.load() == note) ui::recordDrumHit(*e, m, p, vel, pos, grid, 0);
+        if (midiWin_ && midiWinTrack_ == m) midiWin_->content().midiEvent(note, vel);
       }
     };
     stamp("MIDI: opening controllers");
@@ -227,7 +241,7 @@ MainComponent::~MainComponent() {
   pluginWindow_.reset();
   pluginInfo_.reset();
   exportWin_.reset(); exportJob_.reset();  // an export in progress stops; its window goes
-  drumWin_.reset();
+  midiWin_.reset();
   importWin_.reset();
   if (auto* top = keysOn_.getComponent()) top->removeKeyListener(this);
   settings_.reset();
@@ -454,7 +468,8 @@ void MainComponent::transport(ui::TransportKeys::Key k) {
     case ui::TransportKeys::Rec: {
       if (tr.recording.load()) { e->stopRecording(); break; }  // punch out, keep playing
       if (!requireAudio("Recording")) return;
-      bool any = e->drums().armed.load();  // an armed drum machine records pad hits as notes
+      bool any = false;  // an armed MIDI track records what is played as notes
+      for (int m = 0; m < airdaw::kMidiTracks; ++m) any |= mixer_.midiShown(m) && e->midiChannel(m).armed.load();
       for (int t = 0; t < airdaw::kMaxTracks; ++t) any |= e->track(t).armed.load();
       if (!any) { note("No track is armed: press R on a track first", true); return; }
       auto dir = sessionFolder().getChildFile("audio"); dir.createDirectory();
@@ -769,8 +784,9 @@ void MainComponent::saveProjectAs(const juce::File& chosen) {
 
   {  // drum pads playing files: into <project>/drums
     auto drums = dir.getChildFile("drums");
-    for (int i = 0; i < airdaw::kDrumPads; ++i) {
-      auto& p = e->pad(i);
+    for (int pi = 0; pi < airdaw::kDrumPads * airdaw::kMidiTracks; ++pi) {
+      const int m = pi / airdaw::kDrumPads, i = pi % airdaw::kDrumPads;
+      auto& p = e->pad(m, i);
       const juce::String srcPath(p.source);
       if (srcPath.isEmpty() || srcPath.startsWith("synth:")) continue;
       const juce::File src(srcPath);
@@ -784,7 +800,7 @@ void MainComponent::saveProjectAs(const juce::File& chosen) {
         if (!(move ? src.moveFileTo(dst) : src.copyFileTo(dst))) { ++failed; continue; }
         it = relocated.emplace(src.getFullPathName(), dst.getFullPathName()).first;
       }
-      e->setPadSound(i, it->second.toStdString(), p.name);
+      e->setPadSound(m, i, it->second.toStdString(), p.name);
     }
   }
   auto r = airdaw::saveSession(*e, file.getFullPathName().toStdString());
@@ -870,14 +886,51 @@ void MainComponent::collectTakes() {
 // ---------------------------------------------------------------- drum machine
 void setOwnerWindow(void* child, void* owner);  // Platform.cpp
 
+double MainComponent::recordGrid() const {
+  if (!props_->getBoolValue("drums.inputQuantise", true)) return 0.0;
+  static const double g[6] = {1.0, 0.5, 0.25, 0.125, 1.0 / 3.0, 1.0 / 6.0};
+  return g[juce::jlimit(1, 6, props_->getIntValue("drums.grid", 3)) - 1];
+}
+
+// The MIDI input goes to the armed MIDI tracks; with none armed, to the one whose window is open, else the first shown.
+void MainComponent::updateMidiTargets() {
+  auto* e = bridge_.engine(); if (!e) return;
+  uint32_t mask = 0;
+  for (int m = 0; m < airdaw::kMidiTracks; ++m) if (mixer_.midiShown(m) && e->midiChannel(m).armed.load()) mask |= 1u << m;
+  if (!mask && midiWin_ && midiWinTrack_ >= 0) mask = 1u << midiWinTrack_;
+  if (!mask) for (int m = 0; m < airdaw::kMidiTracks; ++m) if (mixer_.midiShown(m)) { mask = 1u << m; break; }
+  if (mask != midiTargets_) { midiTargets_ = mask; e->setMidiTargets(mask); }
+}
+
+void MainComponent::removeMidiTrack(int m) {
+  auto* e = bridge_.engine(); if (!e || m < 0 || m >= airdaw::kMidiTracks) return;
+  const juce::String name(e->midiChannel(m).name);
+  auto clear = [this, m, name] {
+    auto* en = bridge_.engine(); if (!en) return;
+    if (midiWin_ && midiWinTrack_ == m) { midiWin_.reset(); midiWinTrack_ = -1; }
+    if (inserts_.isVisible() && inserts_.channel() == airdaw::kMidiBase + m) inserts_.close();
+    en->resetMidiTrack(m);
+    mixer_.hideMidi(m);
+    note("Removed " + name + " (Ctrl+Z brings it back)");
+    resized();
+  };
+  if (!e->midiUsed(m)) { clear(); return; }
+  juce::AlertWindow::showAsync(juce::MessageBoxOptions().withTitle("Remove MIDI track").withMessage("Remove " + name + "?\n\nIts notes, sounds and instrument are cleared (Ctrl+Z brings them back).")
+                               .withButton("Remove", 1).withButton("Cancel", 0),
+                               [clear, sp = juce::Component::SafePointer<MainComponent>(this)](int r) { if (sp && r == 1) clear(); });
+}
+
 // The Drum machine button opens the window, or closes it when it is open. It is owned by the main window: it stays in
 // front of it (clicking the mixer never hides it) and only closes with its close button or the Drum machine button.
-void MainComponent::showDrums() {
-  if (drumWin_) { drumWin_.reset(); return; }
-  drumWin_ = std::make_unique<ui::DrumWindow>(ctx_);
-  drumWin_->onClose = [this] { juce::MessageManager::callAsync([this] { drumWin_.reset(); }); };
-  if (auto* top = getTopLevelComponent(); top && top->getPeer() && drumWin_->getPeer())
-    setOwnerWindow(drumWin_->getPeer()->getNativeHandle(), top->getPeer()->getNativeHandle());
+void MainComponent::showMidi(int m) {
+  const bool same = midiWin_ && midiWinTrack_ == m;
+  midiWin_.reset(); midiWinTrack_ = -1;
+  if (same || m < 0 || m >= airdaw::kMidiTracks) return;  // the button again: closed
+  midiWin_ = std::make_unique<ui::DrumWindow>(ctx_, m);
+  midiWinTrack_ = m;
+  midiWin_->onClose = [this] { juce::MessageManager::callAsync([this] { midiWin_.reset(); midiWinTrack_ = -1; }); };
+  if (auto* top = getTopLevelComponent(); top && top->getPeer() && midiWin_->getPeer())
+    setOwnerWindow(midiWin_->getPeer()->getNativeHandle(), top->getPeer()->getNativeHandle());
 }
 
 // ---------------------------------------------------------------- import
@@ -1103,7 +1156,8 @@ void MainComponent::loadMeter(const juce::File& vst3, bool quiet) {
 
 void MainComponent::openPluginWindow(int ch, int slot) {
   auto* e = bridge_.engine(); if (!e) return;
-  auto* v = dynamic_cast<Vst3Insert*>(e->insertAt(ch, slot));
+  // slot -2: a MIDI track's instrument
+  auto* v = dynamic_cast<Vst3Insert*>(slot == -2 && airdaw::isMidiId(ch) ? e->instrument(ch - airdaw::kMidiBase) : e->insertAt(ch, slot));
   if (!v) return;
   pluginWindow_.reset();
   pluginWindow_ = std::make_unique<PluginWindow>(v->plugin(), [this] {
@@ -1132,6 +1186,7 @@ void MainComponent::timerCallback() {
     for (int t = 0; t < mixer_.tracksShown(); ++t) want |= e->track(t).inputL.load() == kSystemInL;
     want |= ctx_.samplingSystem;  // a drum pad being sampled from it
     if (const int bpb = e->metronome().beatsPerBar.load(); bpb != drumBpb_) { drumBpb_ = bpb; e->republishDrums(); }
+    updateMidiTargets();
     if (want != bridge_.systemAudio.active()) {
       bridge_.systemAudio.setActive(want);
       if (want) note("System audio: capturing what Windows plays");
@@ -1153,11 +1208,7 @@ void MainComponent::timerCallback() {
     mixLoud_ = std::make_unique<airdaw::LoudnessMeter>(e->sampleRate());
     refLoud_ = std::make_unique<airdaw::LoudnessMeter>(e->sampleRate());
     e->monitor().refSync = props_->getBoolValue("reference.sync", false);
-    {  // a fresh engine (no project loaded yet): the default drum kit
-      bool any = false; for (int i = 0; i < airdaw::kDrumPads; ++i) any |= !e->pad(i).source.empty();
-      if (!any) airdaw::loadDrumKit(*e, airdaw::synthKits().front().name);
-    }
-    if (drumWin_) drumWin_.reset();  // it shows the old engine's pads
+    if (midiWin_) { midiWin_.reset(); midiWinTrack_ = -1; }  // it shows the old engine's tracks
     if (!metroDefaulted_ && !snapshotMode_) { metroDefaulted_ = true; ui::AppCtx::applyMetronomeDefaults(*e, *props_); }  // fresh launch
     tapBuf_.assign(2 * 16384, 0.f);
     e->setMasterTapEnabled(true);
@@ -1442,9 +1493,10 @@ void MainComponent::undoStep(bool redo) {
   const auto what = airdaw::applyUndoState(*e, target, undoCur_, warn);
   to.push_back(std::move(undoCur_));
   undoCur_ = airdaw::undoState(*e);  // as it now is (a plugin may round a value), so the next capture sees no change
-  if (e->appData != appBefore) {  // removed tracks, the strips' order
+  if (e->appData != appBefore) {  // removed tracks, the strips' order, the MIDI tracks shown
     mixer_.setRemovedTracks(projectData()["removedTracks"]);
     mixer_.setStripOrder(projectData()["stripOrder"]);
+    mixer_.setMidiTracks(projectData()["midiTracks"]);
   }
   juce::StringArray parts; for (auto& w : what) parts.addIfNotAlreadyThere(juce::String(w));
   juce::String msg = (redo ? "Redo" : "Undo") + juce::String(parts.isEmpty() ? juce::String() : ": " + parts.joinIntoString(", "));
@@ -1457,6 +1509,11 @@ void MainComponent::restoreProjectReference(bool adoptGlobal) {
   auto* e = bridge_.engine(); if (!e) return;
   mixer_.setRemovedTracks(projectData()["removedTracks"]);  // each project remembers which tracks were removed
   mixer_.setStripOrder(projectData()["stripOrder"]);  // the strips' order (a project from before: the plain order)
+  {  // the MIDI tracks shown; a project from before keeps the ones in use (its old drum machine: MIDI track 1)
+    const auto mt = projectData()["midiTracks"];
+    if (mt.isArray()) mixer_.setMidiTracks(mt);
+    else { juce::Array<juce::var> a; for (int m = 0; m < airdaw::kMidiTracks; ++m) if (e->midiUsed(m)) a.add(m); mixer_.setMidiTracks(a); }
+  }
   const bool legacy = e->appData.empty();
   juce::String path = projectData()["reference"].toString();
   if (path.isEmpty() && legacy && adoptGlobal) {
@@ -1693,9 +1750,9 @@ void MainComponent::runScenario(const juce::String& nameIn) {
       });
   }
   if (name == "drums-sound") {  // test hook: the drum sound picker (inline: a background app's call-out closes at once)
-    showDrums();
+    { const int m = mixer_.claimMidi(); if (m >= 0 && mixer_.onAddMidi) mixer_.onAddMidi(m); }
     juce::Component::SafePointer<MainComponent> sp(this);
-    juce::Timer::callAfterDelay(300, [sp] { if (sp && sp->drumWin_) { sp->drumWin_->content().selectPad(1); sp->drumWin_->content().showSoundPicker(true); } });
+    juce::Timer::callAfterDelay(300, [sp] { if (sp && sp->midiWin_) { sp->midiWin_->content().selectPad(1); sp->midiWin_->content().showSoundPicker(true); } });
   }
   if (name == "drums" || name == "drums-pat") {  // test hook: the drum machine with a two-bar beat (or two patterns on the song)
     airdaw::DrumSong song;
@@ -1714,35 +1771,36 @@ void MainComponent::runScenario(const juce::String& nameIn) {
       for (int k = 0; k < 16; ++k) b2.notes.push_back({k * 0.25, 0.25, k % 4 == 0 ? 0 : 3, k % 4 == 0 ? 1.f : 0.5f});
       song.patterns = {a, b2}; song.placements = {{0, 0}, {2, 0}, {4, 1}, {5, 1}, {6, 0}};
     }
-    e->setDrumSong(song);
-    e->drums().armed = true;
-    showDrums();
-    if (drumWin_) { drumWin_->setSize(1400, 820); drumWin_->content().selectPad(3); }
+    { const int m = mixer_.claimMidi(); if (m >= 0 && mixer_.onAddMidi) mixer_.onAddMidi(m); }
+    e->setDrumSong(0, song);
+    e->midiChannel(0).armed = true;
+    if (midiWin_) { midiWin_->setSize(1400, 820); midiWin_->content().selectPad(3); }
   }
   if (name == "drums-rec") {  // test hook: pad hits while recording become notes (timeline, then a pattern); %TEMP%/airdaw-drumrec.txt
-    e->setDrumSong({});
-    e->drums().armed = true;
+    { const int m = mixer_.claimMidi(); if (m >= 0 && mixer_.onAddMidi) mixer_.onAddMidi(m); }
+    e->setDrumSong(0, {});
+    e->midiChannel(0).armed = true;
     auto out = std::make_shared<juce::String>();
     auto dump = [this, out](const char* what) {
       auto* en = bridge_.engine();
-      *out << what << " mode=" << en->drumSong().mode << " timeline=" << (int)en->drumSong().timeline.size();
-      for (auto& n : en->drumSong().timeline) *out << " [" << n.beat << " p" << n.pad << " v" << n.vel << "]";
-      for (auto& p : en->drumSong().patterns) { *out << " | " << juce::String(p.name) << ":"; for (auto& n : p.notes) *out << " [" << n.beat << " p" << n.pad << "]"; }
-      *out << " placements=" << (int)en->drumSong().placements.size() << "\n";
+      *out << what << " mode=" << en->drumSong(0).mode << " timeline=" << (int)en->drumSong(0).timeline.size();
+      for (auto& n : en->drumSong(0).timeline) *out << " [" << n.beat << " p" << n.pad << " v" << n.vel << "]";
+      for (auto& p : en->drumSong(0).patterns) { *out << " | " << juce::String(p.name) << ":"; for (auto& n : p.notes) *out << " [" << n.beat << " p" << n.pad << "]"; }
+      *out << " placements=" << (int)en->drumSong(0).placements.size() << "\n";
     };
     // not recording: nothing is written
-    ui::recordDrumHit(*e, 0, 1.f, 1000, 0.25, 0);
+    ui::recordDrumHit(*e, 0, 0, 1.f, 1000, 0.25, 0);
     dump("stopped");
     e->transport().seek(0); e->transport().record();
     juce::Timer::callAfterDelay(300, [this, dump, out] {
       auto* en = bridge_.engine(); auto& tr = en->transport();
       const double sr = en->sampleRate();  // 120 BPM: a beat is half a second
-      ui::recordDrumHit(*en, 0, 1.f, (juce::int64)(sr * 0.5 * 1.03), 0.25, 0);  // just after beat 1: snaps to 1
-      ui::recordDrumHit(*en, 1, 0.5f, (juce::int64)(sr * 0.5 * 2.6), 0.0, 0);    // unquantised: 2.6
+      ui::recordDrumHit(*en, 0, 0, 1.f, (juce::int64)(sr * 0.5 * 1.03), 0.25, 0);  // just after beat 1: snaps to 1
+      ui::recordDrumHit(*en, 0, 1, 0.5f, (juce::int64)(sr * 0.5 * 2.6), 0.0, 0);    // unquantised: 2.6
       dump("timeline");
-      auto s2 = en->drumSong(); s2.mode = airdaw::DrumSong::Patterns; s2.patterns.clear(); s2.placements.clear(); en->setDrumSong(s2);
-      ui::recordDrumHit(*en, 3, 0.8f, (juce::int64)(sr * 0.5 * 9.24), 0.25, 0);  // bar 3, beat 1.25 of it: makes a placement
-      ui::recordDrumHit(*en, 3, 0.8f, (juce::int64)(sr * 0.5 * 10.0), 0.25, 0);  // same placement, beat 2
+      auto s2 = en->drumSong(0); s2.mode = airdaw::DrumSong::Patterns; s2.patterns.clear(); s2.placements.clear(); en->setDrumSong(0, s2);
+      ui::recordDrumHit(*en, 0, 3, 0.8f, (juce::int64)(sr * 0.5 * 9.24), 0.25, 0);  // bar 3, beat 1.25 of it: makes a placement
+      ui::recordDrumHit(*en, 0, 3, 0.8f, (juce::int64)(sr * 0.5 * 10.0), 0.25, 0);  // same placement, beat 2
       dump("patterns");
       tr.stop();
       juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw-drumrec.txt").replaceWithText(*out);
@@ -1800,6 +1858,51 @@ void MainComponent::runScenario(const juce::String& nameIn) {
       e->setTempoMap({});
     }
     juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw-loopdrag.txt").replaceWithText(o);
+  }
+  if (name == "vst3scan") {  // test hook: scan for VST3s, put an instrument on MIDI track 1, play a note; %TEMP%/airdaw-vst3.txt
+    snapHoldUntil_ = juce::Time::getMillisecondCounter() + 120000;
+    auto out = std::make_shared<juce::String>();
+    const double t0 = juce::Time::getMillisecondCounterHiRes();
+    juce::Component::SafePointer<MainComponent> sp(this);
+    PluginCatalog::get().scan([sp, out, t0](int found, juce::StringArray failed) {
+      if (!sp) return;
+      auto& cat = PluginCatalog::get();
+      *out << "scan: " << found << " plugins in " << juce::String((juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0, 1) << " s, failed " << failed.size() << "\n";
+      *out << "effects:"; for (auto& d : cat.effects()) *out << " [" << d.manufacturerName << " / " << d.name << "]"; *out << "\n";
+      *out << "instruments:"; for (auto& d : cat.instruments()) *out << " [" << d.manufacturerName << " / " << d.name << "]"; *out << "\n";
+      auto* e = sp->bridge_.engine();
+      const int m = sp->mixer_.claimMidi();
+      if (e && m >= 0) {
+        sp->mixer_.onAddMidi(m);
+        e->setMidiKind(m, airdaw::kMidiInstrument);
+        juce::PluginDescription pick; bool have = false;
+        for (const char* want : {"Annulus", "Xenia", "Vavra", "MODO BASS 2"})
+          for (auto& d : cat.instruments()) if (!have && d.name.containsIgnoreCase(want)) { pick = d; have = true; }
+        if (have) {
+          juce::String err;
+          auto inst = Vst3Insert::load(juce::File(pick.fileOrIdentifier), e->sampleRate(), err, cat.severalInFile(pick) ? pick.name : juce::String());
+          *out << "load " << pick.name << ": " << (inst ? "ok" : "FAILED " + err) << (inst ? ", latency " + juce::String(inst->latencySamples()) : juce::String()) << "\n";
+          if (inst) e->setInstrument(m, std::move(inst));
+          { airdaw::DrumSong t; t.timeline = {{0.0, 1.0, 60, 0.9f}, {1.0, 1.0, 64, 0.9f}, {2.0, 2.0, 67, 0.9f}}; e->setDrumSong(m, t); }
+          e->hitPad(m, 60, 0.9f);
+          auto peak = std::make_shared<float>(0.f);
+          for (int k = 1; k <= 70; ++k)
+            juce::Timer::callAfterDelay(k * 20, [sp, peak, m] { if (sp) if (auto* en = sp->bridge_.engine()) *peak = juce::jmax(*peak, en->midiChannel(m).meter.peakL.load(), en->master().meter.peakL.load()); });
+          juce::Timer::callAfterDelay(1500, [sp, out, m, peak] {
+            if (!sp) return; auto* en = sp->bridge_.engine(); if (!en) return;
+            *out << "loudest while the note is held (track or master): " << juce::String(*peak, 4) << ", plugin delay " << (juce::int64)en->pluginDelay()
+                 << ", audio callbacks " << (int)sp->bridge_.callbacks.load() << "\n";
+            en->hitPad(m, 60, 0.f);
+            if (sp->midiWinTrack_ != m) sp->showMidi(m);
+            juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw-vst3.txt").replaceWithText(*out);
+            sp->snapHoldUntil_ = juce::Time::getMillisecondCounter() + 1500;
+          });
+          return;
+        }
+      }
+      juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw-vst3.txt").replaceWithText(*out);
+      sp->snapHoldUntil_ = 0;
+    });
   }
   if (name == "perf") {  // test hook: the main timer's cost over 4 s, and the paint cost, to %TEMP%/airdaw-perf.txt
     perfSum_ = perfMax_ = 0; perfN_ = 0;
@@ -1993,7 +2096,7 @@ void MainComponent::snapshotWhenDone(const juce::File& png, const juce::String& 
   if (settings_ && settings_->isVisible()) top = settings_.get();  // "settings" scenario: the Audio window
   if (exportWin_ && exportWin_->isVisible()) top = exportWin_.get();  // "exportdlg": the Export window
   if (importWin_ && importWin_->isVisible()) top = importWin_.get();  // "import": the Import window
-  if (drumWin_ && drumWin_->isVisible()) top = drumWin_.get();  // "drums": the drum machine
+  if (midiWin_ && midiWin_->isVisible()) top = midiWin_.get();  // "drums": a MIDI track's window
   auto img = top->createComponentSnapshot(top->getLocalBounds(), true, 1.f);
   png.deleteFile();
   juce::FileOutputStream out(png);

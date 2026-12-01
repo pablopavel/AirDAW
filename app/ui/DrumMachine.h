@@ -8,14 +8,17 @@
 #include "Widgets.h"
 #include "CategoryPicker.h"
 #include "airdaw/drums.h"
+#include <juce_audio_processors/juce_audio_processors.h>
 
 namespace ui {
 
 class DrumContent;
 
-// A hit while recording (the drum machine armed, the transport recording) becomes a note; false when not recording.
-// grid > 0: it lands on the grid. Also used for MIDI hits while the window is closed.
-bool recordDrumHit(airdaw::Engine& e, int pad, float vel, juce::int64 pos, double grid, int curPattern);
+// Recording into MIDI track m (armed, the transport recording); false when not recording. grid > 0: on the grid.
+// A drum hit becomes a note; an instrument's key starts a note at its press and gets its length at its release (vel 0).
+// Also used for the MIDI input while the window is closed.
+bool recordDrumHit(airdaw::Engine& e, int m, int pad, float vel, juce::int64 pos, double grid, int curPattern);
+bool recordMidiNote(airdaw::Engine& e, int m, int note, float vel, juce::int64 pos, double grid, int curPattern);
 
 // The 4x4 pads.
 class DrumPads : public juce::Component, private juce::Timer {
@@ -56,9 +59,18 @@ class DrumRoll : public juce::Component, public juce::SettableTooltipClient {
   void scrollTo(double beat) { scroll = juce::jmax(0.0, beat); repaint(); }
   std::function<void()> onScroll;
  private:
-  int rowAt(float y) const { return (int)std::floor((y - kRuler) / kRowH); }
+  bool inst() const;
+  int rows() const;
+  int topRow() const;
+  int rowOfPad(int pad) const;
+  int padOfRow(int row) const;
+  float rowY(int row) const;
+  int rowAt(float y) const;
+  int visibleRows() const;
+  void scrollRows(int d);
+  int top_ = 43, keyDown_ = -1;  // instruments: the top row shown (note 84), the key held with the mouse
   int noteAt(juce::Point<float> p, bool& edge) const;
-  float gridBottom() const { return (float)(kRuler + airdaw::kDrumPads * kRowH); }
+  float gridBottom() const;
   DrumContent& o_;
   enum Drag { None, Move, Resize, Band, Vel } drag_ = None;
   juce::Point<float> down_;
@@ -90,7 +102,7 @@ class DrumSongRow : public juce::Component, public juce::SettableTooltipClient {
 
 class DrumContent : public juce::Component, public juce::KeyListener, private juce::ScrollBar::Listener, private juce::Timer {
  public:
-  explicit DrumContent(AppCtx& ctx);
+  DrumContent(AppCtx& ctx, int track);
   ~DrumContent() override;
   void paint(juce::Graphics&) override;
   void resized() override;
@@ -98,6 +110,10 @@ class DrumContent : public juce::Component, public juce::KeyListener, private ju
 
   // --- shared with the pads, the roll and the song row ---
   AppCtx& ctx;
+  const int track;                          // the MIDI track (0..7)
+  bool instrumentMode() const;              // an instrument track (else a drum machine)
+  void playKey(int note, float vel);        // instruments: a key pressed (vel > 0) or released (0); recorded when armed
+  void audition(int pad, float vel);        // a note drawn in the roll: heard briefly
   airdaw::DrumSong song;                    // the editor's copy (published on every change)
   int selPad = 0, curPattern = 0;
   static constexpr int kPatterns = 32;      // pattern slots in Patterns mode
@@ -113,7 +129,7 @@ class DrumContent : public juce::Component, public juce::KeyListener, private ju
   void selectPad(int p);
   void playPad(int pad, float vel);         // a click on a pad or its row name: sound it (and record it when armed)
   void recordHit(int pad, float vel, juce::int64 pos);  // a hit while recording becomes a note
-  void midiNote(int note, float vel, int pad, juce::int64 pos);  // from the MIDI input (MainComponent forwards it)
+  void midiEvent(int note, float vel);      // the MIDI input reached this track (learn, lit pads); recording is done elsewhere
   void showSoundPicker(bool inlineForSnapshot) { if (inlineForSnapshot) sound_.getProperties().set("inline", true); sound_.showPopup(); }
   double playheadBeat() const;              // in the roll's own beats (-1: not shown)
   DrumPads pads{*this};
@@ -136,11 +152,22 @@ class DrumContent : public juce::Component, public juce::KeyListener, private ju
   void copySel(); void paste(); void duplicateSel(); void deleteSel();
   void rebuildPatternBox();
   void setKnobText();
+  void setKind(int kind);                   // drum machine / instrument
+  void buildInstrumentBox();
+  void chooseInstrument(int index);
   juce::File drumsFolder() const;
   static juce::File kitsFolder();
   int version_ = -1;
   // top
+  juce::TextButton typeDrums_{"Drum machine"}, typeInst_{"Instrument"};
   juce::ComboBox kit_; juce::TextButton saveKit_{"Save kit"};
+  // instrument
+  CategoryCombo instBox_;
+  juce::TextButton instOpen_{"Open instrument window"}, instScan_{juce::String(juce::CharPointer_UTF8("Scan for VST3 instruments\xe2\x80\xa6"))};
+  juce::Label instInfo_;
+  std::vector<juce::PluginDescription> instList_;
+  int kindShown_ = -1;
+  const airdaw::InsertProcessor* instShown_ = nullptr;  // the instrument the box shows
   juce::TextButton modeTimeline_{"Timeline"}, modePatterns_{"Patterns"};
   juce::TextButton arm_{"Rec arm"}; juce::ToggleButton inputQ_{"Quantise while recording"};
   // pad editor
@@ -166,8 +193,8 @@ class DrumContent : public juce::Component, public juce::KeyListener, private ju
 
 class DrumWindow : public juce::DocumentWindow {
  public:
-  explicit DrumWindow(AppCtx& ctx) : DocumentWindow("AirDAW - Drum machine", juce::Colour(0xff0b0b0c), DocumentWindow::allButtons) {
-    content_ = new DrumContent(ctx);
+  DrumWindow(AppCtx& ctx, int track) : DocumentWindow("AirDAW - MIDI track", juce::Colour(0xff0b0b0c), DocumentWindow::allButtons) {
+    content_ = new DrumContent(ctx, track);
     setUsingNativeTitleBar(true);
     setContentOwned(content_, true);
     setResizable(true, false);

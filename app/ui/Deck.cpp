@@ -336,6 +336,13 @@ void Deck::sync() {
     rate_.setText(juce::String(sr / 1000.0, sr == std::floor(sr / 1000.0) * 1000.0 ? 0 : 1) + "k " +
                   juce::String(juce::CharPointer_UTF8("\xc2\xb7")) + " 32f");
     lat_.setText(juce::String(buf) + " smp " + juce::String(juce::CharPointer_UTF8("\xc2\xb7 ")) + juce::String(rt, 1) + "ms");
+    const auto* e = ctx_.engine();
+    const juce::int64 pdc = e ? e->pluginDelay() : 0;  // plugin delay compensation: the mix plays this much later
+    const juce::String tip = pdc > 0 ? "Round trip " + juce::String(rt, 1) + " ms. Plugins add " + juce::String(pdc) + " samples ("
+                                       + juce::String(1000.0 * (double)pdc / sr, 1) + " ms) of delay, compensated: every track stays in time, the mix plays that much later."
+                                     : "Round trip " + juce::String(rt, 1) + " ms (buffer + the interface). No plugin delay to compensate.";
+    if (lat_.getTooltip() != tip) lat_.setTooltip(tip);
+    if (pdc > 0) lat_.setText(juce::String(buf) + " smp " + juce::String(juce::CharPointer_UTF8("\xc2\xb7 ")) + juce::String(rt + 1000.0 * (double)pdc / sr, 1) + "ms pdc");
     dsp_.setText(juce::String(juce::roundToInt(ctx_.devices.getCpuUsage() * 100.0)) + "%");
   }
 }

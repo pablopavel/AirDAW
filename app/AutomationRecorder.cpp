@@ -6,7 +6,7 @@ static airdaw::Channel* chanOf(airdaw::Engine& e, int id) {
   if (id >= 0 && id < airdaw::kMaxTracks) return &e.track(id);
   if (id >= 100 && id < 100 + airdaw::kNumBuses) return &e.bus(id - 100);
   if (id == 200) return &e.master();
-  if (id == airdaw::kDrumChannel) return &e.drums();
+  if (airdaw::isMidiId(id)) return &e.midiChannel(id - airdaw::kMidiBase);
   return nullptr;
 }
 

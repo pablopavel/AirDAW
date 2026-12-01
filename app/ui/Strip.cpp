@@ -62,7 +62,7 @@ Strip::Strip(AppCtx& ctx, int id) : ctx_(ctx), id_(id) {
     juce::PopupMenu m;
     m.addItem(1, juce::String(juce::CharPointer_UTF8("Rename\xe2\x80\xa6")));
     m.addItem(2, "Show inserts");
-    if (isDrums(id_)) m.addItem(5, "Open the drum machine");
+    if (isMidi(id_)) { m.addItem(5, "Open its window"); m.addSeparator(); m.addItem(6, juce::String(juce::CharPointer_UTF8("Remove MIDI track\xe2\x80\xa6"))); }
     if (id_ < airdaw::kMaxTracks) {
       m.addItem(4, "Duplicate track");
       m.addSeparator(); m.addItem(3, juce::String(juce::CharPointer_UTF8("Remove track\xe2\x80\xa6")));
@@ -73,7 +73,8 @@ Strip::Strip(AppCtx& ctx, int id) : ctx_(ctx), id_(id) {
       else if (r == 2) sp->ctx_.showInserts(sp->id_, -1);
       else if (r == 3 && sp->ctx_.removeTrack) sp->ctx_.removeTrack(sp->id_);
       else if (r == 4 && sp->ctx_.duplicateTrack) sp->ctx_.duplicateTrack(sp->id_);
-      else if (r == 5 && sp->ctx_.showDrums) sp->ctx_.showDrums();
+      else if (r == 5 && sp->ctx_.showMidi) sp->ctx_.showMidi(midiIndex(sp->id_));
+      else if (r == 6 && sp->ctx_.removeMidi) sp->ctx_.removeMidi(midiIndex(sp->id_));
     });
   };
   plate_.onDragOut = [this] {
@@ -87,14 +88,14 @@ Strip::Strip(AppCtx& ctx, int id) : ctx_(ctx), id_(id) {
   t_.getProperties().set("kind", "t"); r_.getProperties().set("kind", "r"); mon_.getProperties().set("kind", "mon");
   for (juce::Button* b : {(juce::Button*)&m_, (juce::Button*)&s_, (juce::Button*)&mon_, (juce::Button*)&t_, (juce::Button*)&r_})
     b->getProperties().set("sw", true);  // bat-handle toggles when Display > Hardware > Buttons is Toggles
-  if (isDrums(id)) {  // the drum machine: its window instead of the input, R arms recording pad hits as notes
+  if (isMidi(id)) {  // a MIDI track: its window instead of the input, R arms recording what you play as notes
     plate_.setRenamable(true);
-    chn_.setButtonText("Drum machine"); chn_.setTooltip("Open the drum machine: pads, kits, sampling and the piano roll");
-    chn_.onClick = [this] { if (ctx_.showDrums) ctx_.showDrums(); };
+    chn_.setTooltip("Open this MIDI track's window: drum machine or instrument, and the piano roll");
+    chn_.onClick = [this] { if (ctx_.showMidi) ctx_.showMidi(midiIndex(id_)); };
     in_.setVisible(false); t_.setVisible(false); mon_.setVisible(false);
     route_.onClick = [this] { chooseRoute(); };
-    r_.setTooltip("Arm: pads you play while recording become notes in the piano roll");
-    r_.onClick = [this] { if (auto* e = ctx_.engine()) e->drums().armed = !e->drums().armed.load(); };
+    r_.setTooltip("Arm: what you play (pads, keys, your MIDI controller) while recording becomes notes; an armed track also hears the MIDI input");
+    r_.onClick = [this] { if (auto* e = ctx_.engine()) { auto& c = e->midiChannel(midiIndex(id_)); c.armed = !c.armed.load(); } };
   } else if (isBus(id)) {
     chn_.setButtonText("Bus"); chn_.setEnabled(false); in_.setVisible(false);
     route_.setButtonText(juce::String(juce::CharPointer_UTF8("\xe2\x86\x92 Master"))); route_.setEnabled(false);
@@ -239,8 +240,12 @@ void Strip::sync() {
     mon_.setToggleState(c.monitor.load(), juce::dontSendNotification);
     t_.setColour(juce::TextButton::textColourOffId, e->numTakes(id_) > 0 ? T().am() : Theme::tx());  // amber: has takes
     t_.setToggleState(ctx_.viewTrack == id_, juce::dontSendNotification);
-  } else if (isDrums(id_)) {
-    chn_.setToggleState(ctx_.drumsOpen && ctx_.drumsOpen(), juce::dontSendNotification);  // lit while its window is open
+  } else if (isMidi(id_)) {
+    const int mi = midiIndex(id_);
+    chn_.setToggleState(ctx_.openMidi && ctx_.openMidi() == mi, juce::dontSendNotification);  // lit while its window is open
+    juce::String what = "Drum machine";
+    if (e->midiKind(mi) == airdaw::kMidiInstrument) what = e->instrument(mi) ? juce::String(e->instrument(mi)->name()) : juce::String("Instrument");
+    if (chn_.getButtonText() != what) chn_.setButtonText(what);
     const int rt = c.route.load();
     route_.setButtonText(juce::String(juce::CharPointer_UTF8("\xe2\x86\x92 ")) + (rt == 0 ? "Master" : "Bus " + juce::String(rt)));
     r_.setToggleState(c.armed.load(), juce::dontSendNotification);
@@ -256,7 +261,7 @@ void Strip::sync() {
 }
 
 void Strip::paint(juce::Graphics& g) {
-  T().drawBrush(g, getLocalBounds().toFloat(), isBus(id_) || isDrums(id_));
+  T().drawBrush(g, getLocalBounds().toFloat(), isBus(id_) || isMidi(id_));
   g.setColour(juce::Colours::black); g.fillRect(getWidth() - 1, 0, 1, getHeight());
   g.setColour(juce::Colour(0x14ffffff)); g.fillRect(getWidth() - 2, 0, 1, getHeight());
 }
@@ -265,7 +270,7 @@ bool Strip::isInterestedInDragSource(const SourceDetails& d) {
   const auto s = d.description.toString();
   if (!s.startsWith("strip:")) return false;
   const int from = s.fromFirstOccurrenceOf("strip:", false, false).getIntValue();
-  return from != id_ && isBus(from) == isBus(id_) && !isDrums(from) && !isDrums(id_);
+  return from != id_ && isBus(from) == isBus(id_) && !isMidi(from) && !isMidi(id_);
 }
 
 void Strip::itemDropped(const SourceDetails& d) {
@@ -288,13 +293,13 @@ void Strip::resized() {
   auto take = [&](int h) { auto x = r.removeFromTop(h); r.removeFromTop(gap); return x; };
   plate_.setBounds(take(24));
   auto row = take(26);
-  if (isBus(id_) || isDrums(id_)) chn_.setBounds(row); else { chn_.setBounds(row.removeFromLeft(row.getWidth() / 2 + 6).reduced(1, 0)); in_.setBounds(row.reduced(1, 0)); }
+  if (isBus(id_) || isMidi(id_)) chn_.setBounds(row); else { chn_.setBounds(row.removeFromLeft(row.getWidth() / 2 + 6).reduced(1, 0)); in_.setBounds(row.reduced(1, 0)); }
   gain_.setBounds(take(40));
   ins_.setBounds(take(22));
   route_.setBounds(take(26));
   pan_.setBounds(take(20).expanded(0, PanSlider::kGlowPad));  // room for the thumb's glow (drawn over the rows around it)
   row = take(T().buttons == "toggle" ? 38 : 26);  // toggles: a printed label above each switch
-  const int nb = isBus(id_) ? 2 : isDrums(id_) ? 3 : 5, bw = row.getWidth() / nb;
+  const int nb = isBus(id_) ? 2 : isMidi(id_) ? 3 : 5, bw = row.getWidth() / nb;
   for (juce::Button* b : {(juce::Button*)&m_, (juce::Button*)&s_, (juce::Button*)&mon_, (juce::Button*)&t_, (juce::Button*)&r_})
     if (b->isVisible()) b->setBounds(row.removeFromLeft(bw).reduced(1, 0));
   fader_.setBounds(r);

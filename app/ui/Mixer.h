@@ -41,6 +41,15 @@ class Mixer : public juce::Component {
   void setStripOrder(const juce::var& list);
   juce::var stripOrder() const;
   std::function<void()> onOrderChanged;
+  // MIDI tracks shown (saved per project: onMidiChanged / setMidiTracks). Add MIDI track takes the first free one and
+  // calls onAddMidi(m) (the app sets it up and opens its window).
+  void setMidiTracks(const juce::var& list);
+  juce::var midiTracks() const;
+  bool midiShown(int m) const { return m >= 0 && m < airdaw::kMidiTracks && midiShown_[(size_t)m]; }
+  int claimMidi();
+  void hideMidi(int m);
+  std::function<void()> onMidiChanged;
+  std::function<void(int m)> onAddMidi;
  private:
   void relayout();
   std::array<bool, airdaw::kMaxTracks> removed_{};
@@ -50,7 +59,9 @@ class Mixer : public juce::Component {
   juce::Viewport view_;
   juce::Component content_;
   std::vector<std::unique_ptr<Strip>> tracks_, buses_;
-  std::unique_ptr<Strip> drums_;  // the drum machine: fixed, first
+  std::array<std::unique_ptr<Strip>, airdaw::kMidiTracks> midi_;  // MIDI tracks (after the audio tracks)
+  std::array<bool, airdaw::kMidiTracks> midiShown_{};
+  juce::TextButton addMidi_;
   juce::TextButton add_, remove_;  // the Add track / Remove track column
   void removeEmptyTrack();
   MasterStrip master_;

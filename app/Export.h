@@ -50,7 +50,7 @@ class Job : private juce::Thread {
   bool running() const { return isThreadRunning(); }
 
  private:
-  struct Item { int kind; int index; juce::File out; juce::String label; };  // kind: 0 mix, 1 track, 2 bus, 3 drum machine
+  struct Item { int kind; int index; juce::File out; juce::String label; };  // kind: 0 mix, 1 track, 2 bus, 3 MIDI track
   struct Stats { float lufs = -200.f, peak = -200.f, gainDb = 0.f; bool capped = false, clipped = false; };
   void run() override;
   bool onMessageThread(std::function<void()> fn);
@@ -63,7 +63,7 @@ class Job : private juce::Thread {
   std::vector<Item> items_;
   std::vector<std::pair<int, std::string>> chains_;  // channel -> its insert chain (chain preset JSON)
   std::vector<bool> trackSolo_, trackMute_, busSolo_, busMute_;
-  bool drumSolo_ = false, drumMute_ = false;
+  std::vector<bool> midiSolo_, midiMute_;
   std::function<void(const juce::String&, bool, juce::File)> done_;
   double mixGainDb_ = 0.0; bool haveMixGain_ = false;
   int step_ = 0;

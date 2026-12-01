@@ -6,12 +6,12 @@ namespace ui {
 void Mixer::restyle() {
   for (auto& s : tracks_) s->resized();
   for (auto& s : buses_) s->resized();
-  drums_->resized();
+  for (auto& s : midi_) s->resized();
   master_.resized();
 }
 
 Mixer::Mixer(AppCtx& ctx) : ctx_(ctx), master_(ctx) {
-  drums_ = std::make_unique<Strip>(ctx, airdaw::kDrumChannel); content_.addAndMakeVisible(*drums_);
+  for (int m = 0; m < airdaw::kMidiTracks; ++m) { midi_[(size_t)m] = std::make_unique<Strip>(ctx, airdaw::kMidiBase + m); content_.addChildComponent(*midi_[(size_t)m]); }
   for (int i = 0; i < airdaw::kMaxTracks; ++i) { tracks_.push_back(std::make_unique<Strip>(ctx, i)); content_.addChildComponent(*tracks_.back()); }
   for (int b = 0; b < airdaw::kNumBuses; ++b) { buses_.push_back(std::make_unique<Strip>(ctx, 100 + b)); content_.addAndMakeVisible(*buses_.back()); }
   resetOrder();
@@ -33,6 +33,14 @@ Mixer::Mixer(AppCtx& ctx) : ctx_(ctx), master_(ctx) {
   remove_.setTooltip("Remove the highest-numbered track that has no recorded takes (its inserts and settings are cleared; Ctrl+Z undoes it)");
   remove_.onClick = [this] { removeEmptyTrack(); };
   content_.addAndMakeVisible(remove_);
+  addMidi_.getProperties().set("kind", "flat");
+  addMidi_.setTooltip("Add a MIDI track: a drum machine or an instrument (VST3), with its own piano roll");
+  addMidi_.onClick = [this] {
+    const int m = claimMidi();
+    if (m < 0) { ctx_.note("All " + juce::String(airdaw::kMidiTracks) + " MIDI tracks are in use"); return; }
+    if (onAddMidi) onAddMidi(m);
+  };
+  content_.addAndMakeVisible(addMidi_);
   view_.setViewedComponent(&content_, false);
   view_.setScrollBarsShown(false, true);
   view_.setScrollBarThickness(9);
@@ -64,7 +72,7 @@ void Mixer::sync() {
   if (unhid && onRemovedChanged) onRemovedChanged();
   for (int t = 0; t < shown_; ++t) if (!removed_[(size_t)t]) tracks_[(size_t)t]->sync();
   for (auto& b : buses_) b->sync();
-  drums_->sync();
+  for (int m = 0; m < airdaw::kMidiTracks; ++m) if (midiShown_[(size_t)m]) midi_[(size_t)m]->sync();
   master_.sync();
 }
 
@@ -75,7 +83,6 @@ void Mixer::relayout() {
   // the strips in order (drum machine, tracks, Add track, buses), wrapped into a second row halfway in full screen
   struct Item { juce::Component* c; int w; bool add; };
   std::vector<Item> items;
-  items.push_back({drums_.get(), Strip::kWidth, false});
   int visible = 0;
   for (int t : order_) {
     auto& s = *tracks_[(size_t)t];
@@ -84,9 +91,16 @@ void Mixer::relayout() {
     if (show) { items.push_back({&s, Strip::kWidth, false}); ++visible; }
   }
   // the Add track / Remove track column (a full strip wide in full screen, so the strips after it stay on the grid)
+  int midiCount = 0;
+  for (int m = 0; m < airdaw::kMidiTracks; ++m) {  // MIDI tracks after the audio tracks
+    midi_[(size_t)m]->setVisible(midiShown_[(size_t)m]);
+    if (midiShown_[(size_t)m]) { items.push_back({midi_[(size_t)m].get(), Strip::kWidth, false}); ++midiCount; }
+  }
+  addMidi_.setEnabled(midiCount < airdaw::kMidiTracks);
+  addMidi_.setButtonText((two ? juce::String(juce::CharPointer_UTF8("\xef\xbc\x8b Add MIDI track\n")) : juce::String(juce::CharPointer_UTF8("\xef\xbc\x8b MIDI\n"))) + juce::String(midiCount) + "/" + juce::String(airdaw::kMidiTracks));
   add_.setEnabled(visible < airdaw::kMaxTracks);
-  add_.setButtonText(juce::String(juce::CharPointer_UTF8("\xef\xbc\x8b Add track\n")) + juce::String(visible) + "/24");
-  remove_.setButtonText(juce::String(juce::CharPointer_UTF8("\xe2\x88\x92 Remove\ntrack")));
+  add_.setButtonText((two ? juce::String(juce::CharPointer_UTF8("\xef\xbc\x8b Add track\n")) : juce::String(juce::CharPointer_UTF8("\xef\xbc\x8b Track\n"))) + juce::String(visible) + "/24");
+  remove_.setButtonText(two ? juce::String(juce::CharPointer_UTF8("\xe2\x88\x92 Remove track")) : juce::String(juce::CharPointer_UTF8("\xe2\x88\x92\nRemove")));
   remove_.setEnabled(visible > 1);
   items.push_back({&add_, two ? Strip::kWidth : 90, true});
   for (int b : busOrder_) items.push_back({buses_[(size_t)(b - 100)].get(), Strip::kWidth, false});
@@ -97,8 +111,10 @@ void Mixer::relayout() {
     if (two && i == firstRow) { widest = juce::jmax(widest, x); x = 0; y = h; }  // the second row
     if (it.add) {  // Add track on top, Remove track under it
       const auto col = juce::Rectangle<int>(x + 8, y + 8, it.w - 16, h - 16);
-      add_.setBounds(col.withHeight(col.getHeight() / 2 - 4));
-      remove_.setBounds(col.withTrimmedTop(col.getHeight() / 2 + 4));
+      const int third = (col.getHeight() - 16) / 3;  // Add track, Add MIDI track, Remove track
+      add_.setBounds(col.withHeight(third));
+      addMidi_.setBounds(col.withTrimmedTop(third + 8).withHeight(third));
+      remove_.setBounds(col.withTrimmedTop(2 * third + 16));
     } else it.c->setBounds(x, y, it.w, h);
     x += it.w;
   }
@@ -150,6 +166,27 @@ void Mixer::removeEmptyTrack() {
       return;
     }
   ctx_.note("Every track has recorded takes: remove one from its name's right-click menu instead");
+}
+
+int Mixer::claimMidi() {
+  for (int m = 0; m < airdaw::kMidiTracks; ++m)
+    if (!midiShown_[(size_t)m]) { midiShown_[(size_t)m] = true; relayout(); if (onMidiChanged) onMidiChanged(); return m; }
+  return -1;
+}
+void Mixer::hideMidi(int m) {
+  if (m < 0 || m >= airdaw::kMidiTracks || !midiShown_[(size_t)m]) return;
+  midiShown_[(size_t)m] = false; relayout();
+  if (onMidiChanged) onMidiChanged();
+}
+void Mixer::setMidiTracks(const juce::var& list) {
+  midiShown_.fill(false);
+  if (auto* a = list.getArray()) for (auto& v : *a) { const int m = (int)v; if (m >= 0 && m < airdaw::kMidiTracks) midiShown_[(size_t)m] = true; }
+  relayout();
+}
+juce::var Mixer::midiTracks() const {
+  juce::Array<juce::var> a;
+  for (int m = 0; m < airdaw::kMidiTracks; ++m) if (midiShown_[(size_t)m]) a.add(m);
+  return a;
 }
 
 juce::var Mixer::removedTracks() const {

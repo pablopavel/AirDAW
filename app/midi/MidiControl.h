@@ -50,8 +50,8 @@ class MidiControl : private juce::MidiInputCallback, private juce::AsyncUpdater,
     std::function<void(const juce::String&, const juce::var&)> setProjectValue;
     std::function<void(const juce::String&)> note;
     std::function<void()> changed;                              // learn state / mappings changed (repaint overlay, deck)
-    // A note-on no mapping uses (message thread, after the fact): `pad` is the drum pad it played (-1: none), `pos` the
-    // transport position when it arrived. The drum machine records and lights pads with it.
+    // A note on (vel > 0) or off (vel 0) no mapping uses (message thread, after the fact; pad is -1), `pos` the transport
+    // position when it arrived. The MIDI tracks record and light pads with it.
     std::function<void(int note, float vel, int pad, juce::int64 pos)> drumNote;
   };
   // openDevices = false: no MIDI inputs are opened (test snapshots; Windows MIDI inputs are often exclusive).

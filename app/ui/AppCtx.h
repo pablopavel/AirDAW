@@ -8,16 +8,17 @@
 
 namespace ui {
 
-// Channel ids as used by airdaw::Engine: 0..23 tracks, 100..103 buses, 200 master, 300 the drum machine.
+// Channel ids as used by airdaw::Engine: 0..23 tracks, 100..103 buses, 200 master, 300..307 MIDI tracks.
 inline bool isTrack(int id) { return id >= 0 && id < airdaw::kMaxTracks; }
 inline bool isBus(int id) { return id >= 100 && id < 100 + airdaw::kNumBuses; }
 constexpr int kMasterId = 200;
-inline bool isDrums(int id) { return id == airdaw::kDrumChannel; }
+inline bool isMidi(int id) { return airdaw::isMidiId(id); }
+inline int midiIndex(int id) { return id - airdaw::kMidiBase; }
 inline airdaw::Channel* channelOf(airdaw::Engine& e, int id) {
   if (isTrack(id)) return &e.track(id);
   if (isBus(id)) return &e.bus(id - 100);
   if (id == kMasterId) return &e.master();
-  if (isDrums(id)) return &e.drums();
+  if (isMidi(id)) return &e.midiChannel(midiIndex(id));
   return nullptr;
 }
 
@@ -68,8 +69,9 @@ struct AppCtx {
   std::function<void(int track)> removeTrack;                 // asks, then clears the track and hides its strip
   std::function<void(int track)> clearTrack;                  // clears the track and hides its strip (no question)
   std::function<void(int track)> duplicateTrack;              // a copy (audio, inserts, settings) right after it
-  std::function<void()> showDrums;                            // the drum machine window: opens it, or closes it when open
-  std::function<bool()> drumsOpen;
+  std::function<void(int m)> showMidi;                        // MIDI track m's window: opens it, or closes it when open
+  std::function<int()> openMidi;                              // the MIDI track whose window is open (-1: none)
+  std::function<void(int m)> removeMidi;                      // empties MIDI track m and hides its strip
   std::function<void(bool redo)> undoStep;                    // Ctrl+Z / Ctrl+Y from another window
   std::function<void(bool saveAs)> save;                      // Ctrl+S / Ctrl+Shift+S from another window
   std::function<juce::File()> projectFolder;                  // where the project's files go (audio, drums)

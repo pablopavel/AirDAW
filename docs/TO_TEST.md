@@ -42,8 +42,20 @@ newer (the workflow checks every Monday).
 - [ ] Track stems / bus stems (with and without the mix): one numbered file per playing track or bus in the stems folder; together they sound like the mix; "Master inserts on stems" off leaves the master's plugins out.
 - [ ] Cancel during an export removes its files; an export with a soloed track only has the soloed ones.
 
-## Drum machine (the DRUMS strip, first in the mixer > Drum machine)
-- [ ] The window stays in front of AirDAW when you click the mixer, closes only with its close button or the Drum machine button (lit while open), and drags smoothly.
+## MIDI tracks (the mixer's column: + MIDI)
+- [ ] + MIDI adds a MIDI track (up to 8): a drum machine with the Analog kit, its window opens; the strip's button opens / closes the window (lit while open); right-click the name > Remove MIDI track.
+- [ ] An old project with the drum machine opens with it as MIDI 1 (pads, notes, settings kept); a new project has no MIDI tracks.
+- [ ] Instrument: switch the window to Instrument, choose a VST3 synth (after a scan), Open instrument window shows its editor; the keys at the left of the piano roll play it; drawn notes play with their lengths, in time; Stop releases held notes.
+- [ ] Your MIDI keyboard plays the armed MIDI track (or, with none armed, the one whose window is open, else the first); arm + Record: held keys become notes with their lengths (on the grid with "Quantise while recording"); several drum-machine tracks each play their own pads.
+- [ ] Save, close, reopen: MIDI tracks come back with their kind, kit or instrument (and its sound settings), notes and patterns; Ctrl+Z undoes note edits; an export includes them and Track stems gives each its own stem.
+
+## VST3 plugins (Plugins panel > VST3, or the insert picker's last category)
+- [ ] Scan for VST3 plugins: it runs in the background and lists effects and instruments (a plugin that crashes while being read is skipped as failed, AirDAW keeps running); Add a folder adds another place to look.
+- [ ] Insert picker: VST3 effects by maker; loading one puts it in the slot with its knobs, Open plugin window shows its editor; it saves and loads with the project and in chain presets.
+- [ ] Plugin delay compensation: a plugin with delay (e.g. a linear-phase EQ or look-ahead limiter) on one track keeps it in time with the others; the deck's latency readout shows "pdc" and its tooltip the delay; recording a new take over it lines up; an export starts on time.
+
+## Drum machine (a MIDI track set to Drum machine)
+- [ ] The window stays in front of AirDAW when you click the mixer, closes only with its close button or the strip's button (lit while open), and drags smoothly.
 - [ ] Click the pads (grey rubber, pad 1 bottom left; the LED above lights on a hit): each sounds at once; the 4 built-in kits (Analog, Punch, Electro, Lo-Fi) load from "Load a kit"; the closed hat cuts off the open hat.
 - [ ] MIDI: your controller's pads / keys play the pads (General MIDI notes by default); Learn assigns a note to the selected pad; a note mapped in MIDI Learn doesn't play a pad.
 - [ ] Piano roll: click adds a note, drag moves (Alt: off the grid), drag the right edge lengthens, double-click / right-click deletes, Ctrl+drag selects, Ctrl+C / V / D, Delete, Q quantises (with swing); it plays in time and the playhead follows.
@@ -52,7 +64,7 @@ newer (the workflow checks every Monday).
 - [ ] Patterns: 32 slots (lit when they have notes); click a slot to edit it; click an empty bar on the song row to place it, click a placed pattern to open it, Ctrl+click replaces, right-click removes; Copy to next empty / Clear pattern; "Patterns to timeline"; a 3/4 tempo change reads a pattern in 3/4.
 - [ ] Sound picker: categories (Kicks, Snares, Hi-hats, ...) open on hover, search works, Your samples lists the project's drum files; Level / Pan / Tune knobs (double-click resets).
 - [ ] Sounds: Load file onto a pad (WAV / MP3 / FLAC...); Sample a pad from In 1 / a stereo pair / System audio (silence trimmed); Save kit, then load it in another project (its files come too).
-- [ ] The drum channel: inserts, fader, pan, mute / solo, route to a bus, automation; it saves with the project (Save As moves its files), Ctrl+Z undoes note edits, an export includes it and "Track stems" gives it its own stem.
+- [ ] The MIDI track's channel: inserts, fader, pan, mute / solo, route to a bus, automation; Save As moves its sample files into the project.
 
 ## Loop region
 - [ ] New project, Loop on: the left edge (at the very start) can be grabbed and dragged right away. Click and hold inside the region, drag: the whole region moves on bars (Shift: freely), keeping its length in bars, also across tempo / time-signature changes (into a slower part it gets longer); a plain click inside still moves the playhead.

@@ -30,7 +30,11 @@ Runs on Windows 11 with ASIO (tested with a Black Lion Revolution 2x2 at 96 kHz 
   gain, mute, solo, polarity; click-free ramps; lock-free insert changes; multi-core processing with bit-identical
   output for any thread count; metronome (never recorded) with count-in, tap tempo, seven click sounds and a
   tempo map (tempo / time-signature changes by bar, edited on a bar ruler or as a list).
-  **Drum machine** on a fixed channel: 16 pads (mouse or MIDI, learnable notes), four synthesised kits, your own sounds
+  **MIDI tracks** (up to 8): each a drum machine or a VST3 instrument, with its own piano roll; played from the
+  keys, the pads or a MIDI keyboard, recorded with note lengths. **VST3 plugins**: a background scan (each file read by a
+  separate process, so a crashing plugin can't take AirDAW down), VST3 effects in the insert picker, and plugin delay
+  compensation on every path (playback, recording, the click, exports).
+  **Drum machine** (a MIDI track): 16 pads (mouse or MIDI, learnable notes), four synthesised kits, your own sounds
   from files or sampled from any input (incl. System audio), saved kits, choke groups, tune / level / pan per pad, and a
   piano roll with velocity lane, grid, quantise and swing; notes on one Timeline or as Patterns placed on bars, played
   sample-accurately through tempo changes, recorded from pad hits, included in exports and stems.

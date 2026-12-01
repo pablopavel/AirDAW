@@ -1,8 +1,11 @@
 #include "DrumMachine.h"
 #include <algorithm>
+#include <map>
 #include <set>
 #include "../Import.h"
 #include "../SystemCapture.h"
+#include "../PluginCatalog.h"
+#include "../Vst3Insert.h"
 #include "airdaw/render.h"
 #include "airdaw/session.h"
 #include "airdaw/wav_io.h"
@@ -22,37 +25,78 @@ static juce::Colour padColour(int pad) {  // four colour families, one per row o
   return juce::Colour(c[(pad / 4) % 4]);
 }
 
-// A hit while recording (armed drum machine, transport recording) becomes a note. In Patterns mode it goes into the
-// pattern placed at that bar (the current pattern is placed there first when the bar is empty).
-bool recordDrumHit(airdaw::Engine& e, int pad, float vel, juce::int64 pos, double grid, int curPattern) {
+// Where a recorded note goes: the timeline, or (Patterns) the pattern placed at that bar (the current pattern is placed
+// there first when the bar is empty). Returns the note's place: pattern -1 = the timeline.
+struct NotePlace { int pattern = -1; size_t index = 0; double start = 0.0; };
+static NotePlace addRecordedNote(airdaw::Engine& e, airdaw::DrumSong& song, double beat, airdaw::DrumNote n, int curPattern) {
+  NotePlace at;
+  if (song.mode == airdaw::DrumSong::Timeline) {
+    n.beat = juce::jmax(0.0, beat); song.timeline.push_back(n);
+    at.index = song.timeline.size() - 1; at.start = 0.0; return at;
+  }
+  if (song.patterns.empty()) { airdaw::DrumPattern p; p.name = "Pattern 1"; song.patterns.push_back(p); }
+  curPattern = juce::jlimit(0, (int)song.patterns.size() - 1, curPattern);
+  int pl = -1; double start = 0;
+  for (int i = 0; i < (int)song.placements.size(); ++i) {
+    const auto& x = song.placements[(size_t)i];
+    if (x.pattern < 0 || x.pattern >= (int)song.patterns.size()) continue;
+    const double s = e.beatAtBar(x.bar), l = song.patterns[(size_t)x.pattern].bars * (double)e.beatsPerBarAt(x.bar);
+    if (beat >= s - 1e-9 && beat < s + l) { pl = i; start = s; }
+  }
+  if (pl < 0) {
+    int bar = 0; while (e.beatAtBar(bar + 1) <= beat + 1e-9) ++bar;
+    song.placements.push_back({bar, curPattern});
+    pl = (int)song.placements.size() - 1; start = e.beatAtBar(bar);
+  }
+  auto& p = song.patterns[(size_t)song.placements[(size_t)pl].pattern];
+  const double plen = p.bars * (double)e.beatsPerBarAt(song.placements[(size_t)pl].bar);
+  double b = beat - start; if (b >= plen - 1e-9) b -= plen; if (b < 0) b = 0;
+  start = beat - b;
+  n.beat = b; p.notes.push_back(n);
+  at.pattern = song.placements[(size_t)pl].pattern; at.index = p.notes.size() - 1; at.start = start;
+  return at;
+}
+
+static bool recordingInto(airdaw::Engine& e, int m) {
   auto& tr = e.transport();
-  if (!tr.recording.load() || tr.countingIn() || !e.drums().armed.load() || pad < 0 || pad >= kDrumPads) return false;
-  auto song = e.drumSong();
+  return m >= 0 && m < airdaw::kMidiTracks && tr.recording.load() && !tr.countingIn() && e.midiChannel(m).armed.load();
+}
+
+bool recordDrumHit(airdaw::Engine& e, int m, int pad, float vel, juce::int64 pos, double grid, int curPattern) {
+  if (!recordingInto(e, m) || pad < 0 || pad >= kDrumPads || vel <= 0.f) return false;
+  auto song = e.drumSong(m);
   double beat = e.beatAtSample((double)pos);
   if (grid > 0) beat = std::round(beat / grid) * grid;
-  const double len = grid > 0 ? grid : 0.25;
-  if (song.mode == airdaw::DrumSong::Timeline) song.timeline.push_back({juce::jmax(0.0, beat), len, pad, vel});
-  else {
-    if (song.patterns.empty()) { airdaw::DrumPattern p; p.name = "Pattern A"; song.patterns.push_back(p); }
-    curPattern = juce::jlimit(0, (int)song.patterns.size() - 1, curPattern);
-    int at = -1; double start = 0;
-    for (int i = 0; i < (int)song.placements.size(); ++i) {
-      const auto& pl = song.placements[(size_t)i];
-      if (pl.pattern < 0 || pl.pattern >= (int)song.patterns.size()) continue;
-      const double s = e.beatAtBar(pl.bar), l = song.patterns[(size_t)pl.pattern].bars * (double)e.beatsPerBarAt(pl.bar);
-      if (beat >= s - 1e-9 && beat < s + l) { at = i; start = s; }
-    }
-    if (at < 0) {
-      int bar = 0; while (e.beatAtBar(bar + 1) <= beat + 1e-9) ++bar;
-      song.placements.push_back({bar, curPattern});
-      at = (int)song.placements.size() - 1; start = e.beatAtBar(bar);
-    }
-    auto& p = song.patterns[(size_t)song.placements[(size_t)at].pattern];
-    const double plen = p.bars * (double)e.beatsPerBarAt(song.placements[(size_t)at].bar);
-    double b = beat - start; if (b >= plen - 1e-9) b -= plen; if (b < 0) b = 0;
-    p.notes.push_back({b, len, pad, vel});
+  addRecordedNote(e, song, beat, {0.0, grid > 0 ? grid : 0.25, pad, vel}, curPattern);
+  e.setDrumSong(m, std::move(song));
+  return true;
+}
+
+// Instrument keys held while recording: (track, note) -> where its note went, so the release can set its length.
+static std::map<std::pair<int, int>, NotePlace> heldNotes;
+
+bool recordMidiNote(airdaw::Engine& e, int m, int note, float vel, juce::int64 pos, double grid, int curPattern) {
+  if (note < 0 || note > 127) return false;
+  const auto key = std::make_pair(m, note);
+  if (vel <= 0.f) {  // the release: the note gets its length
+    auto it = heldNotes.find(key);
+    if (it == heldNotes.end()) return false;
+    const NotePlace at = it->second; heldNotes.erase(it);
+    auto song = e.drumSong(m);
+    auto& ns = at.pattern < 0 ? song.timeline : song.patterns[(size_t)juce::jlimit(0, juce::jmax(0, (int)song.patterns.size() - 1), at.pattern)].notes;
+    if (at.index >= ns.size() || ns[at.index].pad != note) return false;
+    double end = e.beatAtSample((double)pos) - at.start;
+    if (grid > 0) end = std::round(end / grid) * grid;
+    ns[at.index].len = juce::jmax(grid > 0 ? grid * 0.5 : 0.05, end - ns[at.index].beat);
+    e.setDrumSong(m, std::move(song));
+    return true;
   }
-  e.setDrumSong(std::move(song));
+  if (!recordingInto(e, m)) return false;
+  auto song = e.drumSong(m);
+  double beat = e.beatAtSample((double)pos);
+  if (grid > 0) beat = std::round(beat / grid) * grid;
+  heldNotes[key] = addRecordedNote(e, song, beat, {0.0, grid > 0 ? grid : 0.25, note, vel}, curPattern);
+  e.setDrumSong(m, std::move(song));
   return true;
 }
 
@@ -101,7 +145,7 @@ void DrumPads::paint(juce::Graphics& g) {
     for (int k = 0; k < 60; ++k) g.fillRect(pad.getX() + 4.f + rnd.nextFloat() * (pad.getWidth() - 8.f), pad.getY() + 4.f + rnd.nextFloat() * (pad.getHeight() - 8.f), 1.f, 1.f);
     if (i == owner_.selPad) { g.setColour(T().am().withAlpha(0.8f)); g.drawRoundedRectangle(r.expanded(2.5f), 7.f, 1.5f); }
     if (!e) continue;
-    auto& p = e->pad(i);
+    auto& p = e->pad(owner_.track, i);
     // printed on the panel: number + name, and the MIDI note
     g.setFont(Theme::spaced(Theme::uiFont(10.5f, true), 0.06f));
     g.setColour(p.mute.load() ? Theme::dim().withAlpha(0.6f) : juce::Colour(0xffd8d2c0));
@@ -126,7 +170,7 @@ void DrumPads::timerCallback() {
   bool any = false;
   if (auto* e = owner_.ctx.engine())
     for (int i = 0; i < kDrumPads; ++i) {
-      const unsigned h = e->pad(i).hits.load();
+      const unsigned h = e->pad(owner_.track, i).hits.load();
       if (h != seen_[(size_t)i]) { seen_[(size_t)i] = h; lit_[(size_t)i] = 1.f; }
     }
   for (auto& l : lit_) if (l > 0.f) { l = juce::jmax(0.f, l - 0.09f); any = true; }
@@ -134,36 +178,57 @@ void DrumPads::timerCallback() {
 }
 
 // ---------------------------------------------------------------- piano roll
+// One row per drum pad (16, all shown), or per MIDI note for an instrument (128, the highest on top, scrolled).
 DrumRoll::DrumRoll(DrumContent& o) : o_(o) {
   setTooltip("Click to add a note, drag to move (Alt: off the grid), drag its right edge to lengthen, double-click or right-click "
-             "to delete. Ctrl+drag selects. Ctrl+wheel zooms. Velocity: switch on the Velocity button (V), then drag a note up / down.");
+             "to delete. Ctrl+drag selects. Ctrl+wheel zooms (instruments: the wheel scrolls the keys, Shift+wheel the time). "
+             "Velocity: switch on the Velocity button (V), then drag a note up / down.");
   setWantsKeyboardFocus(true);
 }
-void DrumRoll::resized() { kRowH = juce::jlimit(16, 40, (getHeight() - kRuler - kVelH - 6) / kDrumPads); }
+bool DrumRoll::inst() const { return o_.instrumentMode(); }
+int DrumRoll::rows() const { return inst() ? 128 : kDrumPads; }
+int DrumRoll::topRow() const { return inst() ? top_ : 0; }
+int DrumRoll::rowOfPad(int pad) const { return inst() ? 127 - pad : pad; }
+int DrumRoll::padOfRow(int row) const { return inst() ? 127 - row : row; }
+float DrumRoll::rowY(int row) const { return (float)(kRuler + (row - topRow()) * kRowH); }
+int DrumRoll::rowAt(float y) const { return (int)std::floor((y - kRuler) / kRowH) + topRow(); }
+float DrumRoll::gridBottom() const { return inst() ? (float)getHeight() : (float)(kRuler + kDrumPads * kRowH); }
+int DrumRoll::visibleRows() const { return juce::jmax(1, (getHeight() - kRuler) / kRowH); }
+void DrumRoll::scrollRows(int d) { top_ = juce::jlimit(0, juce::jmax(0, 128 - visibleRows()), top_ + d); repaint(); }
+void DrumRoll::resized() {
+  kRowH = inst() ? 14 : juce::jlimit(16, 40, (getHeight() - kRuler - kVelH - 6) / kDrumPads);
+  scrollRows(0);
+}
 
 int DrumRoll::noteAt(juce::Point<float> p, bool& edge) const {
   const int row = rowAt(p.y);
   auto& ns = o_.notes();
   for (int i = (int)ns.size() - 1; i >= 0; --i) {
     const auto& n = ns[(size_t)i];
-    if (n.pad != row) continue;
+    if (rowOfPad(n.pad) != row) continue;
     const float x0 = xAt(n.beat), x1 = juce::jmax(x0 + 6.f, xAt(n.beat + n.len));
     if (p.x >= x0 && p.x <= x1) { edge = p.x > x1 - 6.f; return i; }
   }
   return -1;
 }
 
+static bool blackKey(int note) { const int k = note % 12; return k == 1 || k == 3 || k == 6 || k == 8 || k == 10; }
+
 void DrumRoll::paint(juce::Graphics& g) {
   auto* e = o_.ctx.engine();
+  const bool keys = inst();
   const float W = (float)getWidth(), gb = gridBottom(), H = (float)getHeight();
   g.fillAll(juce::Colour(0xff101012));
   const double len = o_.lengthBeats(), grid = o_.gridBeats();
   const int bpb = o_.bpb();
+  const int r0 = topRow(), r1 = juce::jmin(rows(), r0 + (int)std::ceil((gb - kRuler) / kRowH) + 1);
   // rows
-  for (int r = 0; r < kDrumPads; ++r) {
-    const float y = (float)(kRuler + r * kRowH);
-    g.setColour(r == o_.selPad ? juce::Colour(0xff222016) : (r % 2 ? juce::Colour(0xff141416) : juce::Colour(0xff17171a)));
-    g.fillRect((float)kNames, y, W - kNames, (float)kRowH);
+  for (int r = r0; r < r1; ++r) {
+    const float y = rowY(r);
+    juce::Colour c = keys ? (blackKey(padOfRow(r)) ? juce::Colour(0xff121214) : juce::Colour(0xff18181b))
+                          : (r == o_.selPad ? juce::Colour(0xff222016) : (r % 2 ? juce::Colour(0xff141416) : juce::Colour(0xff17171a)));
+    g.setColour(c); g.fillRect((float)kNames, y, W - kNames, (float)kRowH);
+    if (keys && padOfRow(r) % 12 == 0) { g.setColour(juce::Colour(0x22ffffff)); g.fillRect((float)kNames, y + kRowH - 1.f, W - kNames, 1.f); }  // octave line
   }
   // outside the pattern / song length
   const float xe = xAt(len);
@@ -186,40 +251,60 @@ void DrumRoll::paint(juce::Graphics& g) {
   std::set<int> sel(o_.selected.begin(), o_.selected.end());
   for (int i = 0; i < (int)ns.size(); ++i) {
     const auto& n = ns[(size_t)i];
+    const int row = rowOfPad(n.pad);
+    if (row < r0 || row >= r1) continue;
     const float x0 = xAt(n.beat), x1 = juce::jmax(x0 + 6.f, xAt(n.beat + n.len));
     if (x1 < kNames || x0 > W) continue;
-    juce::Rectangle<float> r(juce::jmax((float)kNames, x0), (float)(kRuler + n.pad * kRowH) + 2.f, x1 - juce::jmax((float)kNames, x0) - 1.f, (float)kRowH - 4.f);
-    const auto col = padColour(n.pad);
-    g.setColour(col.withAlpha(0.35f + 0.65f * n.vel)); g.fillRoundedRectangle(r, 3.f);
+    juce::Rectangle<float> r(juce::jmax((float)kNames, x0), rowY(row) + (keys ? 1.f : 2.f), x1 - juce::jmax((float)kNames, x0) - 1.f, (float)kRowH - (keys ? 2.f : 4.f));
+    const auto col = keys ? T().am() : padColour(n.pad);
+    g.setColour(col.withAlpha(0.35f + 0.65f * n.vel)); g.fillRoundedRectangle(r, keys ? 2.f : 3.f);
     if (velocityMode) {  // how hard: a bright bar inside the note
-      const float h = (r.getHeight() - 4.f) * n.vel;
+      const float h = (r.getHeight() - 2.f) * n.vel;
       g.setColour(juce::Colours::white.withAlpha(0.75f));
-      g.fillRect(r.getX() + 2.f, r.getBottom() - 2.f - h, juce::jmin(4.f, r.getWidth() - 3.f), h);
+      g.fillRect(r.getX() + 2.f, r.getBottom() - 1.f - h, juce::jmin(4.f, r.getWidth() - 3.f), h);
     }
-    if (sel.count(i)) { g.setColour(T().amLight()); g.drawRoundedRectangle(r, 3.f, 1.6f); }
+    if (sel.count(i)) { g.setColour(T().amLight()); g.drawRoundedRectangle(r, keys ? 2.f : 3.f, 1.6f); }
   }
-  // the names column
+  // the names column: pad names, or a keyboard
   g.setColour(juce::Colour(0xff0c0c0e)); g.fillRect(0.f, 0.f, (float)kNames, H);
-  for (int r = 0; r < kDrumPads; ++r) {
-    const float y = (float)(kRuler + r * kRowH);
+  for (int r = r0; r < r1; ++r) {
+    const float y = rowY(r);
+    if (keys) {
+      const int note = padOfRow(r);
+      const bool black = blackKey(note), down = note == keyDown_;
+      // a keyboard on its side: white keys the full width, black keys a shorter dark bar from the left
+      const float kw = (float)kNames - 8.f;
+      g.setColour(down && !black ? T().am() : juce::Colour(0xffd8d4c8));
+      g.fillRect(4.f, y, kw, (float)kRowH - (black ? 0.f : 1.f));
+      if (black) { g.setColour(down ? T().am() : juce::Colour(0xff1c1c1e)); g.fillRect(4.f, y + 1.f, kw * 0.6f, (float)kRowH - 2.f); }
+      if (note % 12 == 0 || down) {
+        g.setColour(down ? juce::Colours::black : juce::Colour(0xff3a3a3a)); g.setFont(Theme::uiFont(10.5f, true));
+        g.drawText(noteName(note).upToFirstOccurrenceOf(" ", false, false), 8, (int)y, kNames - 14, kRowH, juce::Justification::centredRight);
+      }
+      continue;
+    }
     g.setColour(padColour(r)); g.fillRect(4.f, y + 5.f, 3.f, (float)kRowH - 10.f);
     g.setColour(r == o_.selPad ? T().amLight() : Theme::tx()); g.setFont(Theme::uiFont(12.f, r == o_.selPad));
-    g.drawText(e ? juce::String(e->pad(r).name) : juce::String(r + 1), 12, (int)y, kNames - 16, kRowH, juce::Justification::centredLeft, true);
+    g.drawText(e ? juce::String(e->pad(o_.track, r).name) : juce::String(r + 1), 12, (int)y, kNames - 16, kRowH, juce::Justification::centredLeft, true);
   }
   // ruler
-  g.setColour(juce::Colour(0xff0c0c0e)); g.fillRect(0.f, 0.f, (float)kNames, (float)kRuler);
+  g.setColour(juce::Colour(0xff0c0c0e)); g.fillRect(0.f, 0.f, W, (float)kRuler);
   g.setColour(Theme::dim()); g.setFont(Theme::uiFont(10.5f));
   g.drawText(o_.patterns() ? "PATTERN" : "BAR", 8, 2, kNames - 10, kRuler - 4, juce::Justification::centredLeft);
+  for (double b = juce::jmax(0.0, std::floor(scroll / bpb) * bpb); b <= juce::jmin((double)beatAt(W), len); b += bpb) {
+    const float x = xAt(b); if (x < kNames) continue;
+    g.drawText(juce::String((int)std::llround(b / bpb) + 1), (int)x + 3, 2, 40, kRuler - 4, juce::Justification::centredLeft);
+  }
   g.setColour(juce::Colour(0x22ffffff)); g.fillRect(0.f, (float)kRuler - 1.f, W, 1.f);
   if (velNote_ >= 0 && velNote_ < (int)ns.size() && drag_ == Vel) {  // the value being set
     const auto& n = ns[(size_t)velNote_];
     const juce::String t = "Velocity " + juce::String(juce::roundToInt(n.vel * 127.f));
-    juce::Rectangle<float> box(xAt(n.beat), (float)(kRuler + n.pad * kRowH) - 22.f, 96.f, 19.f);
-    if (box.getY() < (float)kRuler) box.setY((float)(kRuler + (n.pad + 1) * kRowH) + 2.f);
+    const float ny = rowY(rowOfPad(n.pad));
+    juce::Rectangle<float> box(xAt(n.beat), ny - 22.f, 96.f, 19.f);
+    if (box.getY() < (float)kRuler) box.setY(ny + kRowH + 2.f);
     g.setColour(juce::Colour(0xee000000)); g.fillRoundedRectangle(box, 3.f);
     g.setColour(T().amLight()); g.setFont(Theme::monoFont(12.f)); g.drawText(t, box, juce::Justification::centred);
   }
-  juce::ignoreUnused(H);
   // playhead
   const double ph = o_.playheadBeat();
   if (ph >= 0) {
@@ -241,8 +326,13 @@ void DrumRoll::mouseDown(const juce::MouseEvent& ev) {
     return;
   }
   const int row = rowAt(p.y);
-  if (row < 0 || row >= kDrumPads) return;
-  if (p.x < kNames) { o_.selectPad(row); o_.playPad(row, 0.9f); return; }
+  if (row < 0 || row >= rows()) return;
+  const int pad = padOfRow(row);
+  if (p.x < kNames) {  // a pad name / a key: play it
+    if (inst()) { keyDown_ = pad; o_.playKey(pad, 0.8f); repaint(); }
+    else { o_.selectPad(pad); o_.playPad(pad, 0.9f); }
+    return;
+  }
   bool edge = false;
   const int hit = noteAt(p, edge);
   if (velocityMode && !ev.mods.isPopupMenu()) {  // velocity: grab a note and drag up / down
@@ -263,7 +353,7 @@ void DrumRoll::mouseDown(const juce::MouseEvent& ev) {
     if (ev.mods.isShiftDown()) { if (it != o_.selected.end()) { o_.selected.erase(it); repaint(); return; } o_.selected.push_back(hit); }
     else if (it == o_.selected.end()) o_.selected = {hit};
     drag_ = edge ? Resize : Move;
-    o_.selectPad(row);
+    if (!inst()) o_.selectPad(pad);
   } else if (ev.mods.isCommandDown() || ev.mods.isShiftDown()) {
     drag_ = Band; band_ = {p, p};
     if (!ev.mods.isShiftDown()) o_.selected.clear();
@@ -271,10 +361,10 @@ void DrumRoll::mouseDown(const juce::MouseEvent& ev) {
   } else {  // a new note on the grid
     const double b = juce::jlimit(0.0, juce::jmax(0.0, o_.lengthBeats() - grid), std::floor(beatAt(p.x) / grid + 1e-9) * grid);
     float vel = 0.8f; for (int i : o_.selected) if (i < (int)ns.size()) vel = ns[(size_t)i].vel;
-    ns.push_back({b, grid, row, vel});
+    ns.push_back({b, grid, pad, vel});
     o_.selected = {(int)ns.size() - 1};
-    o_.selectPad(row);
-    if (!e->transport().playing.load()) e->hitPad(row, vel);
+    if (!inst()) o_.selectPad(pad);
+    if (!e->transport().playing.load()) o_.audition(pad, vel);
     o_.publish();
     drag_ = Move;
   }
@@ -299,7 +389,7 @@ void DrumRoll::mouseDrag(const juce::MouseEvent& ev) {
     o_.selected.clear();
     for (int i = 0; i < (int)ns.size(); ++i) {
       const auto& n = ns[(size_t)i];
-      juce::Rectangle<float> r(xAt(n.beat), (float)(kRuler + n.pad * kRowH), juce::jmax(6.f, (float)(n.len * pxPerBeat)), (float)kRowH);
+      juce::Rectangle<float> r(xAt(n.beat), rowY(rowOfPad(n.pad)), juce::jmax(6.f, (float)(n.len * pxPerBeat)), (float)kRowH);
       if (r.intersects(band_)) o_.selected.push_back(i);
     }
     repaint(); return;
@@ -313,14 +403,17 @@ void DrumRoll::mouseDrag(const juce::MouseEvent& ev) {
     const auto& b = before_[k];
     if (drag_ == Move) {
       n.beat = juce::jlimit(0.0, juce::jmax(0.0, len - 1e-6), b.beat + d);
-      n.pad = juce::jlimit(0, kDrumPads - 1, b.pad + drow);
+      n.pad = padOfRow(juce::jlimit(0, rows() - 1, rowOfPad(b.pad) + drow));
     } else n.len = juce::jmax(ev.mods.isAltDown() ? 0.02 : grid * 0.5, b.len + d);
   }
   o_.publish();
   repaint();
 }
 
-void DrumRoll::mouseUp(const juce::MouseEvent&) { drag_ = None; band_ = {}; velNote_ = -1; velIdx_.clear(); repaint(); }
+void DrumRoll::mouseUp(const juce::MouseEvent&) {
+  if (keyDown_ >= 0) { o_.playKey(keyDown_, 0.f); keyDown_ = -1; }
+  drag_ = None; band_ = {}; velNote_ = -1; velIdx_.clear(); repaint();
+}
 
 void DrumRoll::mouseMove(const juce::MouseEvent& ev) {
   bool edge = false;
@@ -331,6 +424,7 @@ void DrumRoll::mouseMove(const juce::MouseEvent& ev) {
 
 void DrumRoll::mouseDoubleClick(const juce::MouseEvent& ev) {
   bool edge = false;
+  if (ev.position.x < kNames) return;
   const int hit = noteAt(ev.position, edge);
   if (hit < 0 || ev.position.y > gridBottom()) return;
   auto& ns = o_.notes();
@@ -344,6 +438,9 @@ void DrumRoll::mouseWheelMove(const juce::MouseEvent& ev, const juce::MouseWheel
     const double at = beatAt(ev.position.x);
     pxPerBeat = juce::jlimit(8.0, 400.0, pxPerBeat * (w.deltaY > 0 ? 1.2 : 1.0 / 1.2));
     scroll = juce::jmax(0.0, at - (ev.position.x - kNames) / pxPerBeat);
+  } else if (inst() && !ev.mods.isShiftDown() && std::abs(w.deltaY) >= std::abs(w.deltaX)) {
+    scrollRows(w.deltaY > 0 ? -3 : 3);  // the keys
+    return;
   } else {
     const float d = std::abs(w.deltaX) > std::abs(w.deltaY) ? -w.deltaX : -w.deltaY;
     scroll = juce::jmax(0.0, scroll + d * 600.0 / pxPerBeat);
@@ -407,8 +504,34 @@ void DrumSongRow::mouseDown(const juce::MouseEvent& ev) {
 }
 
 // ---------------------------------------------------------------- the window's content
-DrumContent::DrumContent(AppCtx& c) : ctx(c) {
+DrumContent::DrumContent(AppCtx& c, int t) : ctx(c), track(t) {
   addAndMakeVisible(pads); addAndMakeVisible(roll); addChildComponent(songRow);
+  // the track's type: a drum machine or an instrument
+  for (auto* b : {&typeDrums_, &typeInst_, &instOpen_, &instScan_}) { addAndMakeVisible(*b); b->getProperties().set("fontH", 11.5); }
+  typeDrums_.setTooltip("A drum machine: 16 sample pads, kits, sampling");
+  typeInst_.setTooltip("An instrument: a VST3 synth or sampler played by the notes");
+  typeDrums_.onClick = [this] { setKind(airdaw::kMidiDrums); };
+  typeInst_.onClick = [this] { setKind(airdaw::kMidiInstrument); };
+  addChildComponent(instBox_); addChildComponent(instInfo_);
+  instBox_.searchHint = "Search instruments";
+  instBox_.setTextWhenNothingSelected(juce::String(juce::CharPointer_UTF8("Choose a VST3 instrument\xe2\x80\xa6")));
+  instBox_.onChange = [this] { const int id = instBox_.getSelectedId(); if (id > 0) chooseInstrument(id - 1); };
+  instOpen_.setTooltip("The instrument's own window (its sounds and settings)");
+  instOpen_.onClick = [this] { if (ctx.openPluginWindow) ctx.openPluginWindow(airdaw::kMidiBase + track, -2); };
+  instScan_.setTooltip("Look for VST3 plugins on this computer (in the background); the list fills when it is done");
+  instScan_.onClick = [this] {
+    if (PluginCatalog::get().scanning()) return;
+    instInfo_.setText("Scanning for VST3 plugins...", juce::dontSendNotification);
+    juce::Component::SafePointer<DrumContent> sp(this);
+    PluginCatalog::get().scan([sp](int found, juce::StringArray) {
+      if (!sp) return;
+      sp->buildInstrumentBox();
+      sp->instInfo_.setText(juce::String(found) + " VST3 plugins found, " + juce::String((int)sp->instList_.size()) + " of them instruments", juce::dontSendNotification);
+    });
+  };
+  instInfo_.setFont(Theme::uiFont(12.5f)); instInfo_.setColour(juce::Label::textColourId, Theme::dim());
+  instInfo_.setJustificationType(juce::Justification::topLeft);
+  buildInstrumentBox();
   // top
   for (auto* b : {&saveKit_, &modeTimeline_, &modePatterns_, &arm_, &file_, &rec_, &learn_, &quant_, &dup_, &clear_, &zoomIn_, &zoomOut_,
                   &vel_, &copyPat_, &delPat_, &toTimeline_}) { addAndMakeVisible(*b); b->getProperties().set("fontH", 11.5); }
@@ -429,23 +552,23 @@ DrumContent::DrumContent(AppCtx& c) : ctx(c) {
     selected.clear(); rebuildPatternBox(); publish(); resized(); repaint();
   };
   arm_.setTooltip("Arm the drum machine: pads you play (mouse or MIDI) while recording become notes");
-  arm_.onClick = [this] { if (auto* e = ctx.engine()) e->drums().armed = !e->drums().armed.load(); };
+  arm_.onClick = [this] { if (auto* e = ctx.engine()) { auto& c = e->midiChannel(track); c.armed = !c.armed.load(); } };
   inputQ_.setTooltip("Recorded hits land on the grid");
   inputQ_.setToggleState(ctx.props.getBoolValue("drums.inputQuantise", true), juce::dontSendNotification);
   inputQ_.onClick = [this] { ctx.props.setValue("drums.inputQuantise", inputQ_.getToggleState()); };
   // pad editor
   padName_.setEditable(true); padName_.setFont(Theme::uiFont(15.f, true)); padName_.setColour(juce::Label::textColourId, Theme::cream());
   padName_.setTooltip("The pad's name (click to rename)");
-  padName_.onTextChange = [this] { if (auto* e = ctx.engine()) { e->pad(selPad).name = padName_.getText().toStdString(); pads.repaint(); roll.repaint(); } };
+  padName_.onTextChange = [this] { if (auto* e = ctx.engine()) { e->pad(track, selPad).name = padName_.getText().toStdString(); pads.repaint(); roll.repaint(); } };
   addAndMakeVisible(padName_);
   addAndMakeVisible(sound_);
   sound_.onChange = [this] {
     const int id = sound_.getSelectedId(); auto* e = ctx.engine();
     if (!e || id <= 0 || id > (int)soundIds_.size()) return;
     const auto src = soundIds_[(size_t)id - 1];
-    if (src == juce::String(e->pad(selPad).source)) return;
+    if (src == juce::String(e->pad(track, selPad).source)) return;
     const auto name = src.startsWith("synth:") ? src.fromLastOccurrenceOf("/", false, false) : juce::File(src).getFileNameWithoutExtension();
-    if (e->setPadSound(selPad, src.toStdString(), name.toStdString())) { e->hitPad(selPad, 0.9f); refreshPadEditor(); pads.repaint(); roll.repaint(); }
+    if (e->setPadSound(track, selPad, src.toStdString(), name.toStdString())) { e->hitPad(track, selPad, 0.9f); refreshPadEditor(); pads.repaint(); roll.repaint(); }
   };
   file_.setTooltip("Load an audio file (WAV, AIFF, FLAC, Ogg, MP3) onto this pad; it is copied into the project");
   file_.onClick = [this] { chooseFile(); };
@@ -457,14 +580,14 @@ DrumContent::DrumContent(AppCtx& c) : ctx(c) {
   pan_.label = "Pan"; pan_.setRange(-1.f, 1.f, 0.f);
   tune_.label = "Tune"; tune_.setRange(-24.f, 24.f, 0.f);
   for (auto* k : {&gain_, &pan_, &tune_}) addAndMakeVisible(*k);
-  gain_.onChange = [this](float v) { if (auto* e = ctx.engine()) e->pad(selPad).gainDb = v; setKnobText(); };
-  pan_.onChange = [this](float v) { if (auto* e = ctx.engine()) e->pad(selPad).pan = v; setKnobText(); };
-  tune_.onChange = [this](float v) { if (auto* e = ctx.engine()) e->pad(selPad).tune = v; setKnobText(); };
+  gain_.onChange = [this](float v) { if (auto* e = ctx.engine()) e->pad(track, selPad).gainDb = v; setKnobText(); };
+  pan_.onChange = [this](float v) { if (auto* e = ctx.engine()) e->pad(track, selPad).pan = v; setKnobText(); };
+  tune_.onChange = [this](float v) { if (auto* e = ctx.engine()) e->pad(track, selPad).tune = v; setKnobText(); };
   choke_.addItem("No choke", 1); for (int i = 1; i <= 4; ++i) choke_.addItem("Choke " + juce::String(i), 1 + i);
   choke_.setTooltip("Pads in the same group cut each other off (a closed hi-hat stops the open one)");
-  choke_.onChange = [this] { if (auto* e = ctx.engine()) e->pad(selPad).choke = juce::jmax(0, choke_.getSelectedId() - 1); };
+  choke_.onChange = [this] { if (auto* e = ctx.engine()) e->pad(track, selPad).choke = juce::jmax(0, choke_.getSelectedId() - 1); };
   addAndMakeVisible(choke_);
-  mute_.onClick = [this] { if (auto* e = ctx.engine()) { e->pad(selPad).mute = mute_.getToggleState(); pads.repaint(); } };
+  mute_.onClick = [this] { if (auto* e = ctx.engine()) { e->pad(track, selPad).mute = mute_.getToggleState(); pads.repaint(); } };
   learn_.setTooltip("Then hit a pad or key on your MIDI controller: that note plays this pad");
   learn_.onClick = [this] { learning_ = !learning_; learn_.setToggleState(learning_, juce::dontSendNotification); };
   for (auto* l : {&midiLbl_, &info_}) { l->setFont(Theme::uiFont(12.f)); l->setColour(juce::Label::textColourId, Theme::dim()); addAndMakeVisible(*l); }
@@ -573,15 +696,15 @@ double DrumContent::playheadBeat() const {
 
 void DrumContent::publish() {
   auto* e = ctx.engine(); if (!e) return;
-  e->setDrumSong(song);
-  version_ = e->drumSongVersion();
+  e->setDrumSong(track, song);
+  version_ = e->drumSongVersion(track);
   hbar_.setRangeLimits(0.0, lengthBeats(), juce::dontSendNotification);
 }
 
 void DrumContent::syncFromEngine() {
   auto* e = ctx.engine(); if (!e) return;
-  if (e->drumSongVersion() == version_) return;
-  song = e->drumSong(); version_ = e->drumSongVersion();
+  if (e->drumSongVersion(track) == version_) return;
+  song = e->drumSong(track); version_ = e->drumSongVersion(track);
   curPattern = juce::jlimit(0, juce::jmax(0, (int)song.patterns.size() - 1), curPattern);
   selected.erase(std::remove_if(selected.begin(), selected.end(), [this](int i) { return i >= (int)notes().size(); }), selected.end());
   rebuildPatternBox(); resized(); repaint();
@@ -611,37 +734,105 @@ void DrumContent::selectPad(int p) { if (p == selPad) return; selPad = p; refres
 
 void DrumContent::playPad(int pad, float vel) {
   auto* e = ctx.engine(); if (!e) return;
-  e->hitPad(pad, vel);
+  e->hitPad(track, pad, vel);
   pads.flash(pad);
   recordHit(pad, vel, e->transport().pos.load());
 }
 
 void DrumContent::recordHit(int pad, float vel, juce::int64 pos) {
   auto* e = ctx.engine(); if (!e) return;
-  if (recordDrumHit(*e, pad, vel, pos, inputQ_.getToggleState() ? gridBeats() : 0.0, curPattern)) syncFromEngine();
+  if (recordDrumHit(*e, track, pad, vel, pos, inputQ_.getToggleState() ? gridBeats() : 0.0, curPattern)) syncFromEngine();
 }
 
-void DrumContent::midiNote(int note, float vel, int pad, juce::int64 pos) {
+void DrumContent::midiEvent(int note, float vel) {
   auto* e = ctx.engine(); if (!e) return;
+  if (instrumentMode()) { roll.repaint(); syncFromEngine(); return; }
+  if (vel <= 0.f) return;
   if (learning_) {  // this note now plays the selected pad (and no other)
-    for (int i = 0; i < kDrumPads; ++i) if (e->pad(i).midiNote.load() == note) e->pad(i).midiNote = -1;
-    e->pad(selPad).midiNote = note;
+    for (int i = 0; i < kDrumPads; ++i) if (e->pad(track, i).midiNote.load() == note) e->pad(track, i).midiNote = -1;
+    e->pad(track, selPad).midiNote = note;
     learning_ = false; learn_.setToggleState(false, juce::dontSendNotification);
     ctx.note("MIDI note " + noteName(note) + " plays pad " + juce::String(selPad + 1));
     refreshPadEditor(); pads.repaint();
     return;
   }
-  if (pad >= 0) {
-    pads.flash(pad);
-    if (pad != selPad && !e->transport().playing.load()) selectPad(pad);
-    recordDrumHit(*e, pad, vel, pos, inputQ_.getToggleState() ? gridBeats() : 0.0, curPattern);
-  }
+  for (int pad = 0; pad < kDrumPads; ++pad)
+    if (e->pad(track, pad).midiNote.load() == note) {
+      pads.flash(pad);
+      if (pad != selPad && !e->transport().playing.load()) selectPad(pad);
+    }
   syncFromEngine();
+}
+
+bool DrumContent::instrumentMode() const {
+  auto* e = ctx.engine(); return e && e->midiKind(track) == airdaw::kMidiInstrument;
+}
+
+void DrumContent::playKey(int note, float vel) {
+  auto* e = ctx.engine(); if (!e) return;
+  e->hitPad(track, note, vel);
+  if (recordMidiNote(*e, track, note, vel, e->transport().pos.load(), inputQ_.getToggleState() ? gridBeats() : 0.0, curPattern)) syncFromEngine();
+}
+
+void DrumContent::audition(int pad, float vel) {
+  auto* e = ctx.engine(); if (!e) return;
+  e->hitPad(track, pad, vel);
+  if (!instrumentMode()) return;
+  juce::Component::SafePointer<DrumContent> sp(this);
+  juce::Timer::callAfterDelay(250, [sp, pad] { if (sp) if (auto* en = sp->ctx.engine()) en->hitPad(sp->track, pad, 0.f); });  // a short note
+}
+
+// Drum machine <-> instrument. A drum machine with no sounds yet gets the first built-in kit.
+void DrumContent::setKind(int kind) {
+  auto* e = ctx.engine(); if (!e || e->midiKind(track) == kind) return;
+  e->setMidiKind(track, kind);
+  if (kind == airdaw::kMidiDrums) {
+    bool any = false; for (int i = 0; i < kDrumPads; ++i) any |= !e->pad(track, i).source.empty();
+    if (!any) airdaw::loadDrumKit(*e, track, airdaw::synthKits().front().name);
+  }
+  selected.clear();
+  kindShown_ = -1; resized(); repaint(); refreshPadEditor();
+}
+
+void DrumContent::buildInstrumentBox() {
+  instList_ = PluginCatalog::get().instruments();
+  instBox_.clear(juce::dontSendNotification); instBox_.groups.clear();
+  CategoryGroup g; juce::String maker;
+  auto flush = [&] { if (!g.items.empty()) instBox_.groups.push_back(std::move(g)); g = {}; };
+  auto* e = ctx.engine();
+  const juce::String cur = e && e->instrument(track) ? juce::String(e->instrument(track)->sessionId()) : juce::String();
+  int sel = 0;
+  for (int i = 0; i < (int)instList_.size(); ++i) {
+    const auto& d = instList_[(size_t)i];
+    const auto mk = d.manufacturerName.isEmpty() ? juce::String("Other") : d.manufacturerName;
+    if (mk != maker) { flush(); maker = mk; g.name = mk; }
+    instBox_.addItem(d.name, i + 1); g.items.push_back({i + 1, d.name});
+    if (PluginCatalog::sessionId(d, PluginCatalog::get().severalInFile(d)) == cur) sel = i + 1;
+  }
+  flush();
+  if (sel > 0) instBox_.setSelectedId(sel, juce::dontSendNotification);
+  else if (e && e->instrument(track)) instBox_.setText(juce::String(e->instrument(track)->name()), juce::dontSendNotification);
+  if (instList_.empty())
+    instInfo_.setText(PluginCatalog::get().count() == 0 ? "No VST3 plugins known yet: scan this computer for them (below)."
+                                                        : "No VST3 instruments found. Install one (e.g. Surge XT or Vital, both free) and scan again.",
+                      juce::dontSendNotification);
+}
+
+void DrumContent::chooseInstrument(int index) {
+  auto* e = ctx.engine(); if (!e || index < 0 || index >= (int)instList_.size()) return;
+  const auto d = instList_[(size_t)index];
+  juce::String err;
+  auto p = Vst3Insert::load(juce::File(d.fileOrIdentifier), e->sampleRate(), err, PluginCatalog::get().severalInFile(d) ? d.name : juce::String());
+  if (!p || !p->isInstrument()) { ctx.note("Could not load " + d.name + (err.isNotEmpty() ? ": " + err : juce::String())); return; }
+  if (!e->setInstrument(track, std::move(p))) { ctx.note("Could not load " + d.name); return; }
+  ctx.note("MIDI " + juce::String(track + 1) + ": " + d.name);
+  instInfo_.setText(d.name + " by " + d.manufacturerName + "\nPlay it from the keys at the left of the piano roll, or your MIDI controller (the armed MIDI track, or this window's, hears it).",
+                    juce::dontSendNotification);
 }
 
 void DrumContent::refreshPadEditor() {
   auto* e = ctx.engine(); if (!e) return;
-  auto& p = e->pad(selPad);
+  auto& p = e->pad(track, selPad);
   padName_.setText(juce::String(p.name.empty() ? "Pad " + std::to_string(selPad + 1) : p.name), juce::dontSendNotification);
   buildSoundBox();
   gain_.setValue(p.gainDb.load()); pan_.setValue(p.pan.load()); tune_.setValue(p.tune.load());
@@ -690,7 +881,7 @@ void DrumContent::buildSoundBox() {
   auto* e = ctx.engine(); if (!e) return;
   sound_.clear(juce::dontSendNotification); soundIds_.clear();
   sound_.groups.clear(); sound_.searchHint = "Search sounds";
-  const juce::String cur(e->pad(selPad).source);
+  const juce::String cur(e->pad(track, selPad).source);
   int sel = 0, selGroup = 0;
   auto add = [&](CategoryGroup& g, const juce::String& id, const juce::String& label) {
     soundIds_.push_back(id); const int k = (int)soundIds_.size();
@@ -745,7 +936,7 @@ void DrumContent::buildKitMenu() {
 void DrumContent::loadKit(const juce::String& id) {
   auto* e = ctx.engine(); if (!e) return;
   if (id.startsWith("synth:")) {
-    airdaw::loadDrumKit(*e, id.fromFirstOccurrenceOf("synth:", false, false).toStdString());
+    airdaw::loadDrumKit(*e, track, id.fromFirstOccurrenceOf("synth:", false, false).toStdString());
     ctx.note("Kit loaded: " + id.fromFirstOccurrenceOf("synth:", false, false));
   } else {
     const juce::File dir(id);
@@ -762,8 +953,8 @@ void DrumContent::loadKit(const juce::String& id) {
         if (!dst.existsAsFile() || dst.getSize() != f.getSize()) { dst = dst.getNonexistentSibling(false); f.copyFileTo(dst); }
         src = dst.getFullPathName();
       }
-      if (!e->setPadSound(i, src.toStdString(), q["name"].toString().toStdString())) { missing.add(q["name"].toString()); e->setPadSound(i, "", q["name"].toString().toStdString()); }
-      auto& p = e->pad(i);
+      if (!e->setPadSound(track, i, src.toStdString(), q["name"].toString().toStdString())) { missing.add(q["name"].toString()); e->setPadSound(track, i, "", q["name"].toString().toStdString()); }
+      auto& p = e->pad(track, i);
       p.gainDb = (float)(double)q["gainDb"]; p.pan = (float)(double)q["pan"]; p.tune = (float)(double)q["tune"];
       p.choke = (int)q["choke"]; p.mute = (bool)q["mute"];
       if (q.hasProperty("midi")) p.midiNote = (int)q["midi"];
@@ -787,7 +978,7 @@ void DrumContent::saveKit() {
     dir.createDirectory();
     juce::Array<juce::var> list;
     for (int i = 0; i < kDrumPads; ++i) {
-      auto& p = e->pad(i);
+      auto& p = e->pad(sp->track, i);
       juce::String src(p.source);
       if (src.isNotEmpty() && !src.startsWith("synth:")) {  // the file goes with the kit
         const juce::File f(src);
@@ -827,8 +1018,8 @@ void DrumContent::chooseFile() {
     airdaw::WavWriter w;
     if (!w.open(out.getFullPathName().toStdString(), chn, (int)std::lround(r->sampleRate), 32) || !w.write(inter.data(), (size_t)frames)) { sp->ctx.note("Cannot write " + out.getFullPathName()); return; }
     w.close();
-    if (!e->setPadSound(sp->selPad, out.getFullPathName().toStdString(), f.getFileNameWithoutExtension().toStdString())) { sp->ctx.note("Cannot load " + f.getFileName()); return; }
-    e->hitPad(sp->selPad, 0.9f);
+    if (!e->setPadSound(sp->track, sp->selPad, out.getFullPathName().toStdString(), f.getFileNameWithoutExtension().toStdString())) { sp->ctx.note("Cannot load " + f.getFileName()); return; }
+    e->hitPad(sp->track, sp->selPad, 0.9f);
     sp->refreshPadEditor(); sp->pads.repaint(); sp->roll.repaint();
     sp->ctx.note("Pad " + juce::String(sp->selPad + 1) + ": " + f.getFileName());
   });
@@ -869,12 +1060,12 @@ void DrumContent::stopSampling(bool keep) {
   for (size_t i = a; i < b; ++i) { out.push_back(take_[i * 2]); if (stereo) out.push_back(take_[i * 2 + 1]); }
   const size_t n = b - a, fade = juce::jmin(n / 4, (size_t)(e->sampleRate() * 0.005));  // a short fade at the end
   for (size_t i = 0; i < fade; ++i) for (int c = 0; c < (stereo ? 2 : 1); ++c) out[(n - 1 - i) * (stereo ? 2 : 1) + (size_t)c] *= (float)i / (float)fade;
-  const auto name = juce::String(e->pad(selPad).name.empty() ? "Pad" : e->pad(selPad).name) + " sample";
+  const auto name = juce::String(e->pad(track, selPad).name.empty() ? "Pad" : e->pad(track, selPad).name) + " sample";
   const auto file = drumsFolder().getChildFile(juce::File::createLegalFileName(name) + ".wav").getNonexistentSibling(false);
   airdaw::WavWriter w;
   if (!w.open(file.getFullPathName().toStdString(), stereo ? 2 : 1, (int)std::lround(e->sampleRate()), 32) || !w.write(out.data(), n)) { ctx.note("Cannot write " + file.getFullPathName()); return; }
   w.close();
-  if (!e->setPadSound(selPad, file.getFullPathName().toStdString(), name.toStdString())) { ctx.note("Cannot load the sample"); return; }
+  if (!e->setPadSound(track, selPad, file.getFullPathName().toStdString(), name.toStdString())) { ctx.note("Cannot load the sample"); return; }
   refreshPadEditor(); pads.repaint(); roll.repaint();
   ctx.note("Pad " + juce::String(selPad + 1) + " sampled: " + juce::String((double)n / e->sampleRate(), 2) + " s (in the project's drums folder)");
 }
@@ -938,7 +1129,15 @@ bool DrumContent::keyPressed(const juce::KeyPress& k, juce::Component*) {
 void DrumContent::timerCallback() {
   auto* e = ctx.engine(); if (!e) return;
   syncFromEngine();
-  arm_.setToggleState(e->drums().armed.load(), juce::dontSendNotification);
+  if ((instrumentMode() ? 1 : 0) != kindShown_) { resized(); repaint(); }  // changed elsewhere (undo, a loaded project)
+  if (e->instrument(track) != instShown_) {  // the instrument changed (chosen here, undo, a loaded project)
+    instShown_ = e->instrument(track);
+    buildInstrumentBox();
+    if (instShown_) instInfo_.setText(juce::String(instShown_->name()) + (instShown_->latencySamples() > 0 ? ", " + juce::String(instShown_->latencySamples()) + " samples of delay (compensated)" : juce::String())
+                                      + "\nPlay it from the keys at the left of the piano roll, or your MIDI controller (armed MIDI tracks hear it; with none armed, the track whose window is open).",
+                                      juce::dontSendNotification);
+  }
+  arm_.setToggleState(e->midiChannel(track).armed.load(), juce::dontSendNotification);
   modeTimeline_.setToggleState(!patterns(), juce::dontSendNotification);
   modePatterns_.setToggleState(patterns(), juce::dontSendNotification);
   if (sampling_) {
@@ -970,16 +1169,33 @@ void DrumContent::paint(juce::Graphics& g) {
 }
 
 void DrumContent::resized() {
+  const bool inst = instrumentMode();
+  kindShown_ = inst ? 1 : 0;
+  for (juce::Component* c : std::initializer_list<juce::Component*>{&pads, &kit_, &saveKit_, &padName_, &sound_, &file_, &rec_, &sampleIn_, &gain_, &pan_,
+                                                                    &tune_, &choke_, &mute_, &midiLbl_, &learn_, &info_})
+    c->setVisible(!inst);
+  for (juce::Component* c : std::initializer_list<juce::Component*>{&instBox_, &instOpen_, &instScan_, &instInfo_}) c->setVisible(inst);
+  typeDrums_.setToggleState(!inst, juce::dontSendNotification); typeInst_.setToggleState(inst, juce::dontSendNotification);
+  if (auto* w = findParentComponentOfClass<juce::DocumentWindow>())
+    if (auto* e = ctx.engine()) w->setName("AirDAW - " + juce::String(e->midiChannel(track).name) + (inst ? " (instrument)" : " (drum machine)"));
   auto r = getLocalBounds().reduced(12);
   auto top = r.removeFromTop(30);
-  kit_.setBounds(top.removeFromLeft(200)); top.removeFromLeft(6);
-  saveKit_.setBounds(top.removeFromLeft(90)); top.removeFromLeft(24);
+  typeDrums_.setBounds(top.removeFromLeft(120)); typeInst_.setBounds(top.removeFromLeft(110)); top.removeFromLeft(16);
+  if (!inst) { kit_.setBounds(top.removeFromLeft(180)); top.removeFromLeft(6); saveKit_.setBounds(top.removeFromLeft(90)); }
+  top.removeFromLeft(24);
   modeTimeline_.setBounds(top.removeFromLeft(90)); modePatterns_.setBounds(top.removeFromLeft(90)); top.removeFromLeft(24);
   arm_.setBounds(top.removeFromLeft(90)); top.removeFromLeft(8);
   inputQ_.setBounds(top.removeFromLeft(220));
   r.removeFromTop(12);
-  // left: pads and the pad editor
+  // left: pads and the pad editor (an instrument: its choice and its window)
   auto left = r.removeFromLeft(380); r.removeFromLeft(20);
+  if (inst) {
+    instBox_.setBounds(left.removeFromTop(30)); left.removeFromTop(8);
+    instOpen_.setBounds(left.removeFromTop(30)); left.removeFromTop(8);
+    instScan_.setBounds(left.removeFromTop(28)); left.removeFromTop(12);
+    instInfo_.setBounds(left.removeFromTop(160));
+    left = {};
+  }
   pads.setBounds(left.removeFromTop(juce::jlimit(300, 420, getHeight() - 400))); left.removeFromTop(10);
   padName_.setBounds(left.removeFromTop(26)); left.removeFromTop(6);
   sound_.setBounds(left.removeFromTop(26)); left.removeFromTop(6);
@@ -998,7 +1214,7 @@ void DrumContent::resized() {
   auto bar = r.removeFromTop(28);
   grid_.setBounds(bar.removeFromLeft(140)); bar.removeFromLeft(6);
   quant_.setBounds(bar.removeFromLeft(86)); bar.removeFromLeft(6);
-  swing_.setBounds(bar.removeFromLeft(190)); bar.removeFromLeft(10);
+  swing_.setBounds(bar.removeFromLeft(160)); bar.removeFromLeft(8);
   dup_.setBounds(bar.removeFromLeft(86)); bar.removeFromLeft(6);
   clear_.setBounds(bar.removeFromLeft(70)); bar.removeFromLeft(10);
   vel_.setBounds(bar.removeFromLeft(86)); bar.removeFromLeft(10);
@@ -1026,6 +1242,7 @@ void DrumContent::resized() {
   const double vis = juce::jmax(1.0, (roll.getWidth() - DrumRoll::kNames) / roll.pxPerBeat);
   hbar_.setRangeLimits(0.0, juce::jmax(lengthBeats(), vis), juce::dontSendNotification);
   hbar_.setCurrentRange(roll.scroll, vis, juce::dontSendNotification);
+  roll.resized();  // its row height follows the kind
 }
 
 }  // namespace ui

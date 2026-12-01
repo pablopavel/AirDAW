@@ -1,4 +1,5 @@
-// Drum machine: 16 sample pads on a fixed mixer channel (channel id kDrumChannel). Its notes are in beats (the
+// MIDI tracks: up to kMidiTracks mixer channels (ids kMidiBase + i). Each is a drum machine (16 sample pads, below) or
+// an instrument (a hosted VST3 synth, see InsertProcessor::isInstrument). Notes are in beats (the
 // metronome's beats from the start of the song), so they follow the tempo map. Two ways to arrange them:
 //   * Timeline: one list of notes across the whole song.
 //   * Patterns: short loops (1..8 bars) placed at bars of the song.
@@ -14,7 +15,10 @@
 namespace airdaw {
 
 constexpr int kDrumPads = 16;
-constexpr int kDrumChannel = 300;
+constexpr int kMidiTracks = 8;
+constexpr int kMidiBase = 300;          // channel ids 300..307
+constexpr int kDrumChannel = kMidiBase; // sessions from before MIDI tracks had one drum machine here
+enum MidiKind { kMidiDrums = 0, kMidiInstrument = 1 };
 
 struct DrumSample {          // immutable once made; at the engine's sample rate
   std::vector<float> l, r;   // r empty: mono
@@ -34,8 +38,8 @@ struct DrumPad {
 
 struct DrumNote {
   double beat = 0.0;   // start (beats)
-  double len = 0.25;   // length (beats); drums are one-shots, the length is for editing only
-  int pad = 0;
+  double len = 0.25;   // length (beats); drums are one-shots (the length is for editing), instruments hold the note
+  int pad = 0;         // drum machine: the pad (0..15); instrument: the MIDI note (0..127)
   float vel = 0.8f;    // 0..1
 };
 
@@ -59,7 +63,11 @@ struct DrumSong {
 };
 
 // The sequence the audio thread plays: published whole (immutable).
-struct DrumSequence { std::vector<DrumNote> notes; double endBeat = 0.0; };
+struct DrumSequence {
+  std::vector<DrumNote> notes;  // sorted by start
+  std::vector<DrumNote> ends;   // the same notes sorted by end (beat + len): instruments' note-offs
+  double endBeat = 0.0;
+};
 
 // Built-in kits (synthesised): each has 16 sounds in pad order.
 struct SynthKit { std::string name; std::vector<std::string> sounds; };

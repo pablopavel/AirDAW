@@ -76,16 +76,12 @@ void MidiControl::handleIncomingMidiMessage(juce::MidiInput* src, const juce::Mi
   if (!(m.isController() || m.isNoteOnOrOff() || m.isPitchWheel())) return;
   {
     std::lock_guard<std::mutex> lk(mx_);
-    if (m.isNoteOn() && m.getVelocity() > 0 && !noteMapped_[(size_t)(m.getNoteNumber() & 127)].load()) {
-      // drum pads play from here, without waiting for the message thread
-      int pad = -1; juce::int64 pos = 0;
-      if (auto* e = host_.engine ? host_.engine() : nullptr) {
-        const float vel = (float)m.getVelocity() / 127.f;
-        for (int i = 0; i < airdaw::kDrumPads; ++i)
-          if (e->pad(i).midiNote.load() == m.getNoteNumber()) { e->hitPadMidi(i, vel); if (pad < 0) pad = i; }
-        pos = e->transport().pos.load();
-      }
-      if (drumEvents_.size() < 1024) drumEvents_.push_back({m.getNoteNumber(), (float)m.getVelocity() / 127.f, pad, pos});
+    if (m.isNoteOnOrOff() && !noteMapped_[(size_t)(m.getNoteNumber() & 127)].load()) {
+      // MIDI tracks play from here (drum pads, instruments), without waiting for the message thread
+      const float vel = m.isNoteOn() ? (float)m.getVelocity() / 127.f : 0.f;
+      juce::int64 pos = 0;
+      if (auto* e = host_.engine ? host_.engine() : nullptr) { e->midiInput(m.getNoteNumber(), vel); pos = e->transport().pos.load(); }
+      if (drumEvents_.size() < 1024) drumEvents_.push_back({m.getNoteNumber(), vel, -1, pos});
     }
     if (queue_.size() > 1024) queue_.pop_front();
     queue_.emplace_back(src ? src->getName() : juce::String(), m);

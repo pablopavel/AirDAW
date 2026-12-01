@@ -106,8 +106,13 @@ class MainComponent : public juce::Component, public juce::DragAndDropContainer,
   void startImport(std::vector<importer::FileInfo> files, const ui::ImportChoice& c);
   int emptyTrack(const std::vector<int>& taken);  // a shown track with no takes and no plugins, or -1
   std::unique_ptr<ui::ImportWindow> importWin_;
-  std::unique_ptr<ui::DrumWindow> drumWin_;  // the drum machine
-  void showDrums();
+  std::unique_ptr<ui::DrumWindow> midiWin_;  // a MIDI track's window (one at a time)
+  int midiWinTrack_ = -1;
+  void showMidi(int m);
+  void removeMidiTrack(int m);
+  void updateMidiTargets();                  // which MIDI tracks hear the MIDI input
+  uint32_t midiTargets_ = 0;
+  double recordGrid() const;                 // the drum window's grid for recording (0: off)
   int drumBpb_ = -1;  // the time signature the drum patterns were laid out with
   juce::String sysError_;
   juce::Component::SafePointer<juce::Component> keysOn_;  // the window this listens to for shortcuts

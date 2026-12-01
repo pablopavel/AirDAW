@@ -20,9 +20,11 @@ static std::string S(const fs::path& p) { return p.u8string(); }
 static std::vector<int> allIds() {
   std::vector<int> v; for (int i = 0; i < kMaxTracks; ++i) v.push_back(i);
   for (int i = 0; i < kNumBuses; ++i) v.push_back(100 + i);
-  v.push_back(200); v.push_back(kDrumChannel); return v;
+  v.push_back(200);
+  for (int m = 0; m < kMidiTracks; ++m) v.push_back(kMidiBase + m);
+  return v;
 }
-static Channel& chan(Engine& e, int id) { return id < 100 ? e.track(id) : id < 200 ? e.bus(id - 100) : id == kDrumChannel ? e.drums() : e.master(); }
+static Channel& chan(Engine& e, int id) { return id < 100 ? e.track(id) : id < 200 ? e.bus(id - 100) : isMidiId(id) ? e.midiChannel(id - kMidiBase) : e.master(); }
 
 static std::string relPath(const std::string& p, const std::string& base) {
   if (base.empty()) return p;
@@ -119,10 +121,11 @@ static Automation automationFrom(Engine& e, const JVal* arr) {
   return a;
 }
 
-// ---------------------------------------------------------------- drum machine
-// "drums": {"mode", "pads": [{source, name, gainDb, pan, tune, choke, mute, midi}], "timeline": [beat, len, pad, vel, ...],
-//           "patterns": [{name, bars, notes: [...]}], "placements": [bar, pattern, ...]}. Left out while nothing is set
-// (a fresh engine), so loading such a session gives the default kit.
+// ---------------------------------------------------------------- MIDI tracks
+// "midi": [{"track", "kind" (0 drum machine, 1 instrument), "mode", "pads": [{source, name, gainDb, pan, tune, choke, mute,
+//           midi}], "timeline": [beat, len, note, vel, ...], "patterns": [{name, bars, notes}], "placements": [bar,
+//           pattern, ...], "instrument": {"id", "state"}}] for the tracks in use. Sessions from before MIDI tracks had
+// one drum machine under "drums" (no "track", no "kind"): it becomes MIDI track 1.
 static JVal notesJVal(const std::vector<DrumNote>& ns) {
   JVal a = JVal::arr();
   for (auto& n : ns) { a.push(JVal::num(n.beat)); a.push(JVal::num(n.len)); a.push(JVal::num(n.pad)); a.push(JVal::num(n.vel)); }
@@ -131,22 +134,16 @@ static JVal notesJVal(const std::vector<DrumNote>& ns) {
 static std::vector<DrumNote> notesFrom(const JVal* a) {
   std::vector<DrumNote> v;
   if (a) for (size_t i = 0; i + 3 < a->a.size(); i += 4)
-    v.push_back({a->a[i].n, std::max(0.01, a->a[i + 1].n), std::clamp((int)a->a[i + 2].n, 0, kDrumPads - 1), (float)std::clamp(a->a[i + 3].n, 0.0, 1.0)});
+    v.push_back({a->a[i].n, std::max(0.01, a->a[i + 1].n), std::clamp((int)a->a[i + 2].n, 0, 127), (float)std::clamp(a->a[i + 3].n, 0.0, 1.0)});
   return v;
 }
-static bool drumsUnset(Engine& e) {
-  const auto& s = e.drumSong();
-  if (!s.timeline.empty() || !s.patterns.empty() || !s.placements.empty() || s.mode != DrumSong::Timeline) return false;
-  for (int i = 0; i < kDrumPads; ++i) if (!e.pad(i).source.empty()) return false;
-  return true;
-}
-static JVal drumsJVal(Engine& e, const std::string& baseDir) {
-  const auto& s = e.drumSong();
+static JVal midiTrackJVal(Engine& e, int m, const std::string& baseDir) {
+  const auto& s = e.drumSong(m);
   JVal d = JVal::obj();
-  d.set("mode", JVal::num(s.mode));
+  d.set("track", JVal::num(m)).set("kind", JVal::num(e.midiKind(m))).set("mode", JVal::num(s.mode));
   JVal pads = JVal::arr();
   for (int i = 0; i < kDrumPads; ++i) {
-    auto& p = e.pad(i);
+    auto& p = e.pad(m, i);
     JVal q = JVal::obj();
     q.set("source", JVal::str(p.source.rfind("synth:", 0) == 0 ? p.source : relPath(p.source, baseDir))).set("name", JVal::str(p.name))
      .set("gainDb", JVal::num(p.gainDb.load())).set("pan", JVal::num(p.pan.load())).set("tune", JVal::num(p.tune.load()))
@@ -159,50 +156,91 @@ static JVal drumsJVal(Engine& e, const std::string& baseDir) {
   d.set("patterns", pats);
   JVal pl = JVal::arr(); for (auto& x : s.placements) { pl.push(JVal::num(x.bar)); pl.push(JVal::num(x.pattern)); }
   d.set("placements", pl);
+  if (auto* inst = e.instrument(m)) {
+    JVal ij = JVal::obj(); ij.set("id", JVal::str(inst->sessionId()));
+    const std::string st = inst->saveState(); if (!st.empty()) ij.set("state", JVal::str(st));
+    d.set("instrument", ij);
+  }
   return d;
 }
+static JVal midiJVal(Engine& e, const std::string& baseDir) {
+  JVal a = JVal::arr();
+  for (int m = 0; m < kMidiTracks; ++m) if (e.midiUsed(m)) a.push(midiTrackJVal(e, m, baseDir));
+  return a;
+}
 
-void loadDrumKit(Engine& e, const std::string& kit) {
+void loadDrumKit(Engine& e, int m, const std::string& kit) {
   for (auto& k : synthKits())
     if (k.name == kit)
       for (int i = 0; i < kDrumPads && i < (int)k.sounds.size(); ++i) {
-        e.setPadSound(i, "synth:" + kit + "/" + k.sounds[(size_t)i], k.sounds[(size_t)i]);
-        auto& p = e.pad(i); p.gainDb = 0.f; p.pan = 0.f; p.tune = 0.f; p.mute = false;
+        e.setPadSound(m, i, "synth:" + kit + "/" + k.sounds[(size_t)i], k.sounds[(size_t)i]);
+        auto& p = e.pad(m, i); p.gainDb = 0.f; p.pan = 0.f; p.tune = 0.f; p.mute = false;
         p.choke = (i == 3 || i == 4) ? 1 : 0;  // the closed hat cuts the open one
         if (p.midiNote < 0) p.midiNote = defaultDrumNote(i);
       }
 }
 
-static void applyDrums(Engine& e, const JVal* d, const std::string& baseDir, std::vector<std::string>& warnings) {
+// One MIDI track from its saved form (its channel settings come from "channels"). `undo`: an instrument of the same
+// plugin is kept (only its state is set), so undoing a note edit doesn't rebuild the synth.
+static void applyMidiTrack(Engine& e, int m, const JVal& d, const std::string& baseDir, std::vector<std::string>& warnings, bool undo) {
   DrumSong s;
-  if (!d) {  // older session, or nothing was ever set: the default kit
-    for (int i = 0; i < kDrumPads; ++i) e.pad(i).midiNote = defaultDrumNote(i);
-    loadDrumKit(e, synthKits().front().name);
-    e.setDrumSong(s);
-    return;
+  e.setMidiKind(m, (int)d.num("kind", kMidiDrums));
+  s.mode = std::clamp((int)d.num("mode", 0), 0, 1);
+  for (int i = 0; i < kDrumPads; ++i) {
+    const JVal* pads = d.get("pads");
+    const JVal* qp = pads && (size_t)i < pads->a.size() ? &pads->a[(size_t)i] : nullptr;
+    const JVal none = JVal::obj(); const JVal& q = qp ? *qp : none;
+    auto& p = e.pad(m, i);
+    std::string src = q.text("source");
+    if (!src.empty() && src.rfind("synth:", 0) != 0 && !P(src).is_absolute()) src = S(P(baseDir) / P(src));
+    if (src != p.source || src.empty())
+      if (!e.setPadSound(m, i, src, q.text("name"))) {
+        warnings.push_back("MIDI track " + std::to_string(m + 1) + ", pad " + std::to_string(i + 1) + ": sound missing (" + src + ")");
+        e.setPadSound(m, i, "", q.text("name"));
+      }
+    p.name = q.text("name", p.name);
+    p.gainDb = (float)q.num("gainDb", 0); p.pan = (float)std::clamp(q.num("pan", 0), -1.0, 1.0); p.tune = (float)std::clamp(q.num("tune", 0), -24.0, 24.0);
+    p.choke = std::clamp((int)q.num("choke", 0), 0, 4); p.mute = q.flag("mute", false); p.midiNote = std::clamp((int)q.num("midi", -1), -1, 127);
   }
-  s.mode = std::clamp((int)d->num("mode", 0), 0, 1);
-  if (auto* pads = d->get("pads"))
-    for (size_t i = 0; i < pads->a.size() && (int)i < kDrumPads; ++i) {
-      const JVal& q = pads->a[i];
-      auto& p = e.pad((int)i);
-      std::string src = q.text("source");
-      if (!src.empty() && src.rfind("synth:", 0) != 0 && !P(src).is_absolute()) src = S(P(baseDir) / P(src));
-      if (src != p.source || src.empty())
-        if (!e.setPadSound((int)i, src, q.text("name"))) {
-          warnings.push_back("drum pad " + std::to_string(i + 1) + ": sound missing (" + src + ")");
-          e.setPadSound((int)i, "", q.text("name"));
-        }
-      p.name = q.text("name", p.name);
-      p.gainDb = (float)q.num("gainDb", 0); p.pan = (float)std::clamp(q.num("pan", 0), -1.0, 1.0); p.tune = (float)std::clamp(q.num("tune", 0), -24.0, 24.0);
-      p.choke = std::clamp((int)q.num("choke", 0), 0, 4); p.mute = q.flag("mute", false); p.midiNote = std::clamp((int)q.num("midi", -1), -1, 127);
-    }
-  s.timeline = notesFrom(d->get("timeline"));
-  if (auto* pats = d->get("patterns"))
+  s.timeline = notesFrom(d.get("timeline"));
+  if (auto* pats = d.get("patterns"))
     for (auto& q : pats->a) { DrumPattern p; p.name = q.text("name"); p.bars = std::clamp((int)q.num("bars", 1), 1, 8); p.notes = notesFrom(q.get("notes")); s.patterns.push_back(std::move(p)); }
-  if (auto* pl = d->get("placements"))
+  if (auto* pl = d.get("placements"))
     for (size_t i = 0; i + 1 < pl->a.size(); i += 2) s.placements.push_back({std::max(0, (int)pl->a[i].n), (int)pl->a[i + 1].n});
-  e.setDrumSong(std::move(s));
+  e.setDrumSong(m, std::move(s));
+  const JVal* ij = d.get("instrument");
+  const std::string id = ij ? ij->text("id") : std::string(), st = ij ? ij->text("state") : std::string();
+  auto* cur = e.instrument(m);
+  if (id.empty()) { if (cur) e.setInstrument(m, nullptr); return; }
+  if (!(undo && cur && cur->sessionId() == id)) {
+    std::unique_ptr<InsertProcessor> p = e.insertFactory() ? e.insertFactory()(id, e.sampleRate()) : nullptr;
+    if (!p || !p->isInstrument() || !e.setInstrument(m, std::move(p))) {
+      warnings.push_back("MIDI track " + std::to_string(m + 1) + ": instrument '" + id + "' could not be loaded");
+      if (cur) e.setInstrument(m, nullptr);
+      return;
+    }
+    cur = e.instrument(m);
+  }
+  if (!st.empty() && cur) cur->loadState(st);
+}
+
+// Every MIDI track from a session: the ones listed are set, the others emptied (their channels are left alone).
+static void applyMidi(Engine& e, const JVal& root, const std::string& baseDir, std::vector<std::string>& warnings, bool undo) {
+  std::array<const JVal*, kMidiTracks> by{};
+  if (auto* arr = root.get("midi"))
+    for (auto& d : arr->a) { const int m = (int)d.num("track", -1); if (m >= 0 && m < kMidiTracks) by[(size_t)m] = &d; }
+  if (!root.get("midi"))
+    if (auto* old = root.get("drums")) by[0] = old;  // the fixed drum machine of older sessions: MIDI track 1, a drum machine
+  for (int m = 0; m < kMidiTracks; ++m) {
+    if (by[(size_t)m]) { applyMidiTrack(e, m, *by[(size_t)m], baseDir, warnings, undo); continue; }
+    e.setMidiKind(m, kMidiDrums);
+    for (int i = 0; i < kDrumPads; ++i) {
+      e.setPadSound(m, i, "", "");
+      auto& p = e.pad(m, i); p.gainDb = 0.f; p.pan = 0.f; p.tune = 0.f; p.choke = 0; p.mute = false; p.midiNote = -1;
+    }
+    e.setDrumSong(m, {});
+    if (e.instrument(m)) e.setInstrument(m, nullptr);
+  }
 }
 
 static JVal sessionJVal(Engine& e, const std::string& baseDir) {
@@ -233,7 +271,7 @@ static JVal sessionJVal(Engine& e, const std::string& baseDir) {
   for (int id : allIds()) chs.push(channelJVal(e, id, baseDir));
   root.set("channels", chs);
   root.set("automation", automationJVal(e));
-  if (!drumsUnset(e)) root.set("drums", drumsJVal(e, baseDir));
+  root.set("midi", midiJVal(e, baseDir));
   return root;
 }
 
@@ -354,7 +392,7 @@ SessionResult loadSession(Engine& e, const std::string& path) {
     applyChannel(e, id, j, baseDir, r.warnings);
   }
   e.setAutomation(automationFrom(e, root.get("automation")));  // after the plugins: plugin lanes refer to them
-  applyDrums(e, root.get("drums"), baseDir, r.warnings);
+  applyMidi(e, root, baseDir, r.warnings, false);
   r.ok = true; return r;
 }
 
@@ -534,7 +572,7 @@ std::vector<std::string> applyUndoState(Engine& e, const std::string& target, co
     }
   // Automation last (plugin lanes refer to the plugins); also when only plugins changed, since a plugin made again
   // has lost its lanes.
-  if (dumpOf(T.get("drums")) != dumpOf(C.get("drums"))) { applyDrums(e, T.get("drums"), {}, warnings); what.push_back("drums"); }
+  if (dumpOf(T.get("midi")) != dumpOf(C.get("midi"))) { applyMidi(e, T, {}, warnings, true); what.push_back("MIDI tracks"); }
   const bool autoDiff = dumpOf(T.get("automation")) != dumpOf(C.get("automation"));
   if (autoDiff || !what.empty()) e.setAutomation(automationFrom(e, T.get("automation")));
   if (autoDiff) what.push_back("automation");

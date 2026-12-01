@@ -893,8 +893,8 @@ static void testDrums() {
         "drums: samples at beats across the change");
   e.setTempoMap({});
   // a note plays on its exact sample
-  loadDrumKit(e, "Analog");
-  { DrumSong t; t.timeline = {{1.0, 0.25, 0, 1.f}}; e.setDrumSong(t); }
+  loadDrumKit(e, 0, "Analog");
+  { DrumSong t; t.timeline = {{1.0, 0.25, 0, 1.f}}; e.setDrumSong(0, t); }
   std::vector<float> o(2 * 512); float* op[2] = {o.data(), o.data() + 512};
   e.transport().seek(0); e.transport().play();
   int64_t first = -1;
@@ -907,25 +907,127 @@ static void testDrums() {
   CHECK(songEnd(e) > 48000 + (int64_t)(SR * 0.3), "drums: the song end includes the drum note rung out (%lld)", (long long)songEnd(e));
   // a pad hit plays at once, even stopped; muted channel is silent
   for (int b = 0; b < 400; ++b) e.process(nullptr, 0, op, 2, 512);  // let it ring out
-  e.hitPad(1, 1.f); e.process(nullptr, 0, op, 2, 512);
+  e.hitPad(0, 1, 1.f); e.process(nullptr, 0, op, 2, 512);
   float pk = 0; for (int i = 0; i < 512; ++i) pk = std::max(pk, std::fabs(o[(size_t)i]));
   CHECK(pk > 0.05f, "drums: a pad hit sounds while stopped (%f)", pk);
   // saved and loaded: pads, arrangement, the channel
-  e.pad(2).tune = 3.f; e.pad(2).choke = 2; e.pad(5).midiNote = 60; e.drums().gainDb = -4.f;
-  { DrumSong t = song; t.timeline = {{0.5, 0.25, 3, 0.5f}}; e.setDrumSong(t); }
+  e.pad(0, 2).tune = 3.f; e.pad(0, 2).choke = 2; e.pad(0, 5).midiNote = 60; e.midiChannel(0).gainDb = -4.f;
+  { DrumSong t = song; t.timeline = {{0.5, 0.25, 3, 0.5f}}; e.setDrumSong(0, t); }
   const auto path = tmpDir() + "/drums.airdaw";
   CHECK(saveSession(e, path).ok, "drums: save");
   Engine e2(SR); auto lr = loadSession(e2, path);
   CHECK(lr.ok && lr.warnings.empty(), "drums: load (%s)", lr.warnings.empty() ? "" : lr.warnings[0].c_str());
-  CHECK(e2.pad(2).tune.load() == 3.f && e2.pad(2).choke.load() == 2 && e2.pad(5).midiNote == 60 && e2.pad(0).sample.load()
-        && e2.pad(0).source == "synth:Analog/Kick" && std::fabs(e2.drums().gainDb.load() + 4.f) < 1e-6f, "drums: pads and channel come back");
-  CHECK(e2.drumSong().mode == DrumSong::Patterns && e2.drumSong().patterns.size() == 1 && e2.drumSong().placements.size() == 2
-        && e2.drumSong().timeline.size() == 1 && std::fabs(e2.drumSong().timeline[0].vel - 0.5f) < 1e-6f, "drums: arrangement comes back");
-  // a session from before the drum machine gets the default kit
-  const auto blankPath = tmpDir() + "/blank.airdaw";
-  Engine e4(SR); { Engine blank(SR); saveSession(blank, blankPath); } loadSession(e4, blankPath);
-  CHECK(e4.pad(0).sample.load() && e4.pad(15).sample.load() && e4.pad(0).midiNote == 36, "drums: a new project has the default kit");
+  CHECK(e2.pad(0, 2).tune.load() == 3.f && e2.pad(0, 2).choke.load() == 2 && e2.pad(0, 5).midiNote == 60 && e2.pad(0, 0).sample.load()
+        && e2.pad(0, 0).source == "synth:Analog/Kick" && std::fabs(e2.midiChannel(0).gainDb.load() + 4.f) < 1e-6f, "drums: pads and channel come back");
+  CHECK(e2.drumSong(0).mode == DrumSong::Patterns && e2.drumSong(0).patterns.size() == 1 && e2.drumSong(0).placements.size() == 2
+        && e2.drumSong(0).timeline.size() == 1 && std::fabs(e2.drumSong(0).timeline[0].vel - 0.5f) < 1e-6f, "drums: arrangement comes back");
+  CHECK(e2.midiUsed(0) && !e2.midiUsed(1) && e2.midiKind(0) == kMidiDrums, "drums: only MIDI track 1 is in use");
+  // a session from before MIDI tracks: its fixed drum machine becomes MIDI track 1
+  { const auto oldPath = tmpDir() + "/old.airdaw";
+    std::ofstream(oldPath) << "{\"format\":\"airdaw-session\",\"version\":1,\"sampleRate\":" << SR << ",\"channels\":[],"
+                              "\"drums\":{\"mode\":0,\"pads\":[{\"source\":\"synth:Analog/Kick\",\"name\":\"Kick\",\"midi\":36}],\"timeline\":[1,0.25,0,1]}}";
+    Engine e5(SR); auto r5 = loadSession(e5, oldPath);
+    CHECK(r5.ok && e5.midiUsed(0) && e5.midiKind(0) == kMidiDrums && e5.pad(0, 0).source == "synth:Analog/Kick" && e5.drumSong(0).timeline.size() == 1,
+          "drums: an old session's drum machine opens as MIDI track 1"); }
   std::printf("drum machine: 64 synthesised sounds, patterns by bar, beats through tempo changes, sample-exact notes, save / load\n");
+}
+
+// A stand-in instrument: a constant level while any note is held, and a log of its events (offsets).
+struct TestSynth : InsertProcessor {
+  std::string n = "TestSynth"; std::vector<FxParamInfo> ps; int held = 0, lat = 0;
+  std::vector<std::string> log; bool bp = false;
+  const std::string& name() const override { return n; }
+  std::string sessionId() const override { return "test:synth"; }
+  int numParams() const override { return 0; } const std::vector<FxParamInfo>& params() const override { return ps; }
+  void setParam(int, float) override {} float getParam(int) const override { return 0.f; }
+  std::string paramDisplay(int) override { return {}; } void setBypass(bool b) override { bp = b; } bool bypassed() const override { return bp; }
+  bool isInstrument() const override { return true; }
+  int latencySamples() const override { return lat; }
+  void noteOn(int note, float, int off) override { ++held; log.push_back("on " + std::to_string(note) + "@" + std::to_string(off)); }
+  void noteOff(int note, int off) override { if (held > 0) --held; log.push_back("off " + std::to_string(note) + "@" + std::to_string(off)); }
+  void allNotesOff() override { held = 0; }
+  void process(float* l, float* r, int n) override { for (int i = 0; i < n; ++i) { l[i] = held ? 0.25f : 0.f; r[i] = l[i]; } }
+};
+
+// A plugin that delays the signal by `d` samples and reports it (like a look-ahead limiter).
+struct DelayFx : InsertProcessor {
+  std::string n = "Delay"; std::vector<FxParamInfo> ps; int d; std::vector<float> bl, br; size_t w = 0; bool bp = false;
+  explicit DelayFx(int samples) : d(samples), bl((size_t)samples + 1, 0.f), br((size_t)samples + 1, 0.f) {}
+  const std::string& name() const override { return n; }
+  int numParams() const override { return 0; } const std::vector<FxParamInfo>& params() const override { return ps; }
+  void setParam(int, float) override {} float getParam(int) const override { return 0.f; }
+  std::string paramDisplay(int) override { return {}; } void setBypass(bool b) override { bp = b; } bool bypassed() const override { return bp; }
+  int latencySamples() const override { return d; }
+  void process(float* l, float* r, int n) override {
+    for (int i = 0; i < n; ++i) { const size_t rd = (w + 1) % bl.size(); bl[w] = l[i]; br[w] = r[i]; l[i] = bl[rd]; r[i] = br[rd]; w = rd; }
+  }
+};
+
+static void testMidiAndDelay() {
+  // An instrument track: arrangement notes on and off on their exact samples, live notes, a stop releases them.
+  { Engine e(SR);
+    e.setMidiKind(2, kMidiInstrument);
+    auto synth = std::make_unique<TestSynth>(); TestSynth* sy = synth.get();
+    CHECK(e.setInstrument(2, std::move(synth)) && e.instrument(2) == sy, "midi: instrument installed");
+    { DrumSong t; t.timeline = {{1.0, 0.5, 60, 1.f}}; e.setDrumSong(2, t); }  // beat 1 (48000) for half a beat (to 72000)
+    std::vector<float> o(2 * 512); float* op[2] = {o.data(), o.data() + 512};
+    e.transport().seek(0); e.transport().play();
+    int64_t on = -1, off = -1;
+    for (int64_t pos = 0; pos < 80384; pos += 512) {
+      e.process(nullptr, 0, op, 2, 512);
+      for (int i = 0; i < 512; ++i) { if (on < 0 && o[(size_t)i] != 0.f) on = pos + i; if (on >= 0 && off < 0 && o[(size_t)i] == 0.f && pos + i > on) off = pos + i; }
+    }
+    CHECK(sy->log.size() >= 2 && sy->log[0] == "on 60@" + std::to_string(48000 % 512) && sy->log[1] == "off 60@" + std::to_string(72000 % 512),
+          "midi: note on / off at their offsets (%s, %s)", sy->log.size() > 0 ? sy->log[0].c_str() : "-", sy->log.size() > 1 ? sy->log[1].c_str() : "-");
+    CHECK(on >= 47616 && on < 48512 && off >= 71680 && off < 72512, "midi: the instrument sounds from the note's block to its end (%lld..%lld)", (long long)on, (long long)off);
+    // held across a stop: the note goes off
+    sy->log.clear(); { DrumSong t; t.timeline = {{0.9, 10.0, 64, 1.f}}; e.setDrumSong(2, t); }
+    e.transport().seek(0); for (int b = 0; b < 100; ++b) e.process(nullptr, 0, op, 2, 512);
+    e.transport().stop(); e.process(nullptr, 0, op, 2, 512);
+    CHECK(sy->held == 0 && !sy->log.empty() && sy->log.back().rfind("off 64", 0) == 0, "midi: stopping the song releases the arrangement's notes");
+    // live notes (UI / MIDI input routed to the track)
+    sy->log.clear(); e.hitPad(2, 67, 0.8f); e.process(nullptr, 0, op, 2, 512); e.hitPad(2, 67, 0.f); e.process(nullptr, 0, op, 2, 512);
+    e.setMidiTargets(1u << 2); e.midiInput(69, 0.5f); e.process(nullptr, 0, op, 2, 512);
+    CHECK(sy->log.size() == 3 && sy->log[0] == "on 67@0" && sy->log[1] == "off 67@0" && sy->log[2] == "on 69@0", "midi: live notes and the MIDI input reach it");
+    // saved: kind and instrument (through the factory)
+    e.setInsertFactory([](const std::string& id, double) -> std::unique_ptr<InsertProcessor> { return id == "test:synth" ? std::make_unique<TestSynth>() : nullptr; });
+    const auto path = tmpDir() + "/midi.airdaw"; CHECK(saveSession(e, path).ok, "midi: save");
+    Engine f(SR); f.setInsertFactory(e.insertFactory()); auto lr = loadSession(f, path);
+    CHECK(lr.ok && f.midiKind(2) == kMidiInstrument && f.instrument(2) && f.instrument(2)->sessionId() == "test:synth" && f.drumSong(2).timeline.size() == 1
+          && f.drumSong(2).timeline[0].pad == 64, "midi: an instrument track comes back with its instrument and notes"); }
+
+  // Plugin delay compensation: a 300-sample plugin on track 1; track 2 (no plugin) is delayed to match at the master.
+  { Engine e(SR);
+    e.track(0).inputL = 0; e.track(0).armed = true; e.track(0).pan = -1.f;   // left: through the delaying plugin
+    e.track(1).inputL = 0; e.track(1).armed = true; e.track(1).pan = 1.f;    // right: straight
+    e.setInsertProcessor(0, 0, std::make_unique<DelayFx>(300));
+    std::vector<float> in((size_t)512, 0.f), o(2 * 512); const float* ip[1] = {in.data()}; float* op[2] = {o.data(), o.data() + 512};
+    e.process(ip, 1, op, 2, 512);  // the delay is measured
+    CHECK(e.pluginDelay() == 300 && e.latencySamples() == 300, "pdc: total plugin delay %lld (want 300)", (long long)e.pluginDelay());
+    for (int b = 0; b < 4; ++b) e.process(ip, 1, op, 2, 512);
+    in[10] = 1.f; int64_t atL = -1, atR = -1;
+    for (int64_t pos = 0; pos < 2048; pos += 512) {
+      e.process(ip, 1, op, 2, 512); in[10] = 0.f;
+      for (int i = 0; i < 512; ++i) { if (atL < 0 && std::fabs(o[(size_t)i]) > 0.1f) atL = pos + i; if (atR < 0 && std::fabs(o[(size_t)(512 + i)]) > 0.1f) atR = pos + i; }
+    }
+    CHECK(atL == 310 && atR == 310, "pdc: both paths arrive together, 300 samples late (left %lld, right %lld)", (long long)atL, (long long)atR);
+    // through a bus: a plugin on bus 1 adds to the paths through it; the direct track waits for both
+    e.track(0).route = 1; e.setInsertProcessor(100, 0, std::make_unique<DelayFx>(200));
+    e.process(ip, 1, op, 2, 512);
+    CHECK(e.pluginDelay() == 500, "pdc: track 300 + bus 200 = 500 (got %lld)", (long long)e.pluginDelay()); }
+  // an export starts exactly at its start despite the delay
+  { Engine e(SR);
+    auto dir = tmpDir();
+    { WavWriter w; w.open(dir + "/click.wav", 1, (int)SR, 32); std::vector<float> v(20000, 0.f); v[5000] = 0.9f; w.write(v.data(), v.size()); w.close(); }
+    CHECK(e.addTake(0, dir + "/click.wav", 0) == 0, "pdc: take"); e.setActiveTake(0, 0);
+    e.track(0).pan = -1.f;
+    e.setInsertProcessor(0, 0, std::make_unique<DelayFx>(777));
+    RenderOptions ro; ro.start = 0; ro.end = 20000; ro.tailSeconds = 0.0; ro.bits = 32;
+    auto rr = renderMix(e, dir + "/mix.wav", ro);
+    WavData wd; CHECK(rr.ok && readWav(dir + "/mix.wav", wd), "pdc: render");
+    int64_t at = -1; for (size_t i = 0; i < wd.left.size(); ++i) if (std::fabs(wd.left[i]) > 0.1f) { at = (int64_t)i; break; }
+    CHECK(at == 5000 && wd.left.size() == 20000, "pdc: the export lines up (click at %lld, want 5000; %zu frames)", (long long)at, wd.left.size()); }
+  std::printf("MIDI tracks and plugin delay compensation: instrument notes, stop, live input, save / load; aligned paths, buses, export\n");
 }
 
 int main() {
@@ -1035,6 +1137,7 @@ int main() {
   testResampler();
   testAutomation();
   testDrums();
+  testMidiAndDelay();
   testInputMix();
   testUndoState();
   testMonitoringAndLayering();
@@ -1060,7 +1163,7 @@ int main() {
     // a take on disk
     { Engine r(SR); r.track(0).inputL = 0; r.track(0).armed = true; r.track(0).name = "Vox"; long k = 0; r.startRecording(dir); stream(r, k, 3000); r.stopRecording(); stream(r, k, 100); r.flushRecording();
       auto f = r.pollFinishedTakes(); a.track(5).name = "Vox2"; if (!f.empty()) { a.addTake(5, f[0].path, 777); a.setActiveTake(5, 0); } }
-    loadDrumKit(a, "Analog");  // (a session without drum settings loads the default kit)
+    loadDrumKit(a, 0, "Analog");
     auto sr = saveSession(a, sess); CHECK(sr.ok, "save: %s", sr.error.c_str());
     Engine b(SR); auto lr = loadSession(b, sess); CHECK(lr.ok, "load: %s", lr.error.c_str());
     for (auto& w : lr.warnings) std::printf("  warning: %s\n", w.c_str());

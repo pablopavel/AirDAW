@@ -47,7 +47,7 @@ class PluginsPanel : public juce::Component, private juce::Timer {
   void rollBack();
   void setState(St s, const juce::String& msg = {});
   void sync();
-  void timerCallback() override { repaint(); }
+  void timerCallback() override;
   juce::String pendingBuild() const;    // what will load at the next launch
 
   AppCtx& ctx_;
@@ -57,6 +57,9 @@ class PluginsPanel : public juce::Component, private juce::Timer {
   juce::StringArray whatsNew_;
   std::atomic<float> progress_{-1.f};
   juce::TextButton checkBtn_{"Check now"}, installBtn_{"Install update"}, rollBtn_{"Roll back"};
+  juce::TextButton vstScan_{"Scan for VST3 plugins"}, vstFolder_{juce::String(juce::CharPointer_UTF8("Add a folder\xe2\x80\xa6"))};  // the VST3 section
+  juce::String vstMsg_;
+  std::unique_ptr<juce::FileChooser> chooser_;
   std::array<juce::TextButton, 3> mode_;
   std::array<juce::TextButton, 2> old_;
   std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);

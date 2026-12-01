@@ -6,8 +6,8 @@
 
 namespace airdaw {
 
-// Puts a built-in kit (synthKits()) on the drum machine's 16 pads (sounds, choke for the hats, default MIDI notes).
-void loadDrumKit(Engine& e, const std::string& kit);
+// Puts a built-in kit (synthKits()) on MIDI track m's 16 pads (sounds, choke for the hats, default MIDI notes).
+void loadDrumKit(Engine& e, int m, const std::string& kit);
 
 struct SessionResult { bool ok = false; std::string error; std::vector<std::string> warnings; };
 

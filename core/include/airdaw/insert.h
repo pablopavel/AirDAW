@@ -37,6 +37,13 @@ class InsertProcessor {
   virtual void process(float* l, float* r, int n) = 0;
   virtual int latencySamples() const { return 0; }
 
+  // Instruments (a MIDI track's sound source, e.g. a VST3 synth): process() writes their sound into L/R. Note events
+  // are queued on the audio thread just before the process() call they belong to; offset = samples into that block.
+  virtual bool isInstrument() const { return false; }
+  virtual void noteOn(int /*note*/, float /*velocity*/, int /*offset*/) {}
+  virtual void noteOff(int /*note*/, int /*offset*/) {}
+  virtual void allNotesOff() {}
+
   // Parallel: this insert runs side by side with the active insert before it (it and any following ones marked
   // parallel form a group; the group's outputs are averaged). Off: in series. It travels with the insert when the
   // chain is reordered and is saved with the session.

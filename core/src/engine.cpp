@@ -21,9 +21,14 @@ Engine::Engine(double sampleRate) : sr_(sampleRate) {
   for (auto& c : work_) c.assign(kMaxBlock, 0.f);
   for (auto& t : trackBuf_) for (auto& c : t) c.assign(kMaxBlock, 0.f);
   for (auto& b : chainBuf_) for (auto& c : b) c.assign(kMaxBlock, 0.f);
-  for (auto& c : drumBuf_) c.assign(kMaxBlock, 0.f);
-  drums_.name = "Drums"; drums_.stereo = true;
-  drumSeqUi_ = std::make_unique<DrumSequence>();
+  for (int m = 0; m < kMidiTracks; ++m) {
+    midi_[(size_t)m] = std::make_unique<MidiTrackState>();
+    auto& t = *midi_[(size_t)m];
+    for (auto& c : t.buf) c.assign(kMaxBlock, 0.f);
+    t.ch.name = "MIDI " + std::to_string(m + 1); t.ch.stereo = true;
+    t.seqUi = std::make_unique<DrumSequence>();
+  }
+  for (auto& d : delays_) { d.l.assign(kMaxDelay, 0.f); d.r.assign(kMaxDelay, 0.f); }
   for (int i = 0; i < kMaxTracks; ++i) tracks_[i].name = "TRACK " + std::to_string(i + 1);
   for (int i = 0; i < kNumBuses; ++i) { buses_[i].name = "BUS " + std::to_string(i + 1); buses_[i].stereo = true; }
   master_.name = "MASTER"; master_.stereo = true;
@@ -152,7 +157,7 @@ void Engine::setTempoMap(std::vector<TempoChange> changes) {
     tempo_.store(m.get());
     tempoMaps_.push_back(std::move(m));
   }
-  publishDrums();  // patterns are placed by bar
+  republishDrums();  // patterns are placed by bar
 }
 
 // ---------------- click ----------------
@@ -429,14 +434,14 @@ Channel* Engine::resolve(int id) {
   if (id >= 0 && id < kMaxTracks) return &tracks_[id];
   if (id >= 100 && id < 100 + kNumBuses) return &buses_[id - 100];
   if (id == 200) return &master_;
-  if (id == kDrumChannel) return &drums_;
+  if (isMidiId(id)) return &midi_[(size_t)(id - kMidiBase)]->ch;
   return nullptr;
 }
 
 static int ownedIndex(int id) {
   if (id >= 0 && id < kMaxTracks) return id;
   if (id >= 100 && id < 104) return kMaxTracks + (id - 100);
-  if (id == kDrumChannel) return kMaxTracks + kNumBuses + 1;
+  if (isMidiId(id)) return kMaxTracks + kNumBuses + 1 + (id - kMidiBase);
   return kMaxTracks + kNumBuses;  // master
 }
 
@@ -495,6 +500,13 @@ void Engine::applyCommands() {
   while (toAudio_.pop(c)) {
     Channel* ch = resolve(c.channelId);
     if (!ch) continue;
+    if (c.slot == kInstCmd) {  // a MIDI track's instrument
+      auto& t = *midi_[(size_t)(c.channelId - kMidiBase)];
+      InsertProcessor* old = t.inst;
+      t.inst = c.fx;
+      if (old) fromAudio_.push(old);
+      continue;
+    }
     if (c.slot == kChainCmd) {  // reorder: move from -> to, shifting the slots between (in place, no allocation)
       auto& a = ch->insert;
       InsertProcessor* moved = a[(size_t)c.from];
@@ -590,7 +602,8 @@ void Engine::processTrack(int ti, const SegCtx& c) {
   const bool rec = c.playing && c.recordingOn && armed && c.inRange;
   const bool useTake = c.playing && (tk || cp) && !(armed && (!c.recordingOn || c.inRange));
 
-  if (rec && !t.recActive) { writer_->beginTake(ti, c.pos, stereo ? 2 : 1); t.recActive = true; }
+  // The player heard the mix late by the plugin delay, so what comes in now belongs that much earlier.
+  if (rec && !t.recActive) { writer_->beginTake(ti, c.pos - delayTotal_.load(std::memory_order_relaxed), stereo ? 2 : 1); t.recActive = true; }
   else if (!rec && t.recActive) { writer_->endTake(ti); t.recActive = false; }
 
   // Live input is heard only on armed tracks with monitoring on (or while auditioning). Armed tracks always
@@ -657,7 +670,7 @@ void Engine::processBus(int bi, int n, bool anyBusSolo) {
   updateMeter(b.meter, bl, br, n);
 }
 
-// ---------------------------------------------------------------- drum machine
+// ---------------------------------------------------------------- MIDI tracks
 const DrumSample* Engine::drumSample(const std::string& source) {
   for (auto& [k, s] : drumSamples_) if (k == source) return s.get();
   auto s = std::make_unique<DrumSample>();
@@ -683,9 +696,9 @@ const DrumSample* Engine::drumSample(const std::string& source) {
   return drumSamples_.back().second.get();
 }
 
-bool Engine::setPadSound(int pad, const std::string& source, const std::string& name) {
-  if (pad < 0 || pad >= kDrumPads) return false;
-  auto& p = pads_[(size_t)pad];
+bool Engine::setPadSound(int m, int pad, const std::string& source, const std::string& name) {
+  if (m < 0 || m >= kMidiTracks || pad < 0 || pad >= kDrumPads) return false;
+  auto& p = midi_[(size_t)m]->pads[(size_t)pad];
   if (source.empty()) { p.sample.store(nullptr); p.source.clear(); p.name = name; return true; }
   const DrumSample* s = drumSample(source);
   if (!s) return false;
@@ -693,16 +706,64 @@ bool Engine::setPadSound(int pad, const std::string& source, const std::string& 
   return true;
 }
 
-void Engine::setDrumSong(DrumSong s) { drumSong_ = std::move(s); ++drumVersion_; publishDrums(); }
-void Engine::republishDrums() { publishDrums(); }
+void Engine::setMidiKind(int m, int kind) {
+  if (m < 0 || m >= kMidiTracks) return;
+  midi_[(size_t)m]->kind.store(kind == kMidiInstrument ? kMidiInstrument : kMidiDrums);
+}
 
-void Engine::publishDrums() {
+bool Engine::midiUsed(int m) const {
+  if (m < 0 || m >= kMidiTracks) return false;
+  const auto& t = *midi_[(size_t)m];
+  if (!t.song.timeline.empty() || !t.song.placements.empty() || t.instOwned) return true;
+  for (auto& p : t.song.patterns) if (!p.notes.empty()) return true;
+  for (auto& p : t.pads) if (!p.source.empty()) return true;
+  return false;
+}
+
+void Engine::resetMidiTrack(int m) {
+  if (m < 0 || m >= kMidiTracks) return;
+  auto& t = *midi_[(size_t)m];
+  t.kind.store(kMidiDrums);
+  for (int i = 0; i < kDrumPads; ++i) {
+    setPadSound(m, i, "", "");
+    auto& p = t.pads[(size_t)i];
+    p.gainDb = 0.f; p.pan = 0.f; p.tune = 0.f; p.choke = 0; p.mute = false; p.midiNote = -1;
+  }
+  setDrumSong(m, {});
+  if (t.instOwned) setInstrument(m, nullptr);
+  const int id = kMidiBase + m;
+  for (int s = 0; s < kMaxInserts; ++s) if (insertAt(id, s)) setInsert(id, s, "");
+  auto& c = t.ch;
+  c.name = "MIDI " + std::to_string(m + 1);
+  c.gainDb = 0.f; c.trimDb = 0.f; c.pan = 0.f; c.mute = false; c.solo = false; c.polarity = false; c.armed = false;
+  c.route = 0; c.chainMix = 1.f;
+}
+
+bool Engine::setInstrument(int m, std::unique_ptr<InsertProcessor> inst) {
+  if (m < 0 || m >= kMidiTracks) return false;
+  if (inst && !inst->isInstrument()) return false;
+  auto& t = *midi_[(size_t)m];
+  if (!toAudio_.push({kMidiBase + m, kInstCmd, inst.get()})) return false;
+  if (t.instOwned) retiring_.push_back(std::move(t.instOwned));
+  t.instOwned = std::move(inst);
+  return true;
+}
+
+void Engine::setDrumSong(int m, DrumSong s) {
+  if (m < 0 || m >= kMidiTracks) return;
+  auto& t = *midi_[(size_t)m];
+  t.song = std::move(s); ++t.version; publishDrums(m);
+}
+void Engine::republishDrums() { for (int m = 0; m < kMidiTracks; ++m) publishDrums(m); }
+
+void Engine::publishDrums(int m) {
+  auto& t = *midi_[(size_t)m];
   // where each bar starts, in beats (as far as the placements reach)
   TempoSection sec[kMaxTempoChanges + 1];
   const int ns = tempoSections(tempo_.load(), metro_.bpm.load(), metro_.beatsPerBar.load(), sr_, sec);
   int lastBar = 0;
-  for (auto& pl : drumSong_.placements)
-    if (pl.pattern >= 0 && pl.pattern < (int)drumSong_.patterns.size()) lastBar = std::max(lastBar, pl.bar + drumSong_.patterns[(size_t)pl.pattern].bars + 1);
+  for (auto& pl : t.song.placements)
+    if (pl.pattern >= 0 && pl.pattern < (int)t.song.patterns.size()) lastBar = std::max(lastBar, pl.bar + t.song.patterns[(size_t)pl.pattern].bars + 1);
   std::vector<double> beats; std::vector<int> bpb;
   for (int b = 0; b <= lastBar; ++b) {
     beats.push_back(airdaw::beatAtBar(sec, ns, b));
@@ -710,18 +771,33 @@ void Engine::publishDrums() {
     bpb.push_back(sec[k].bpb);
   }
   auto fresh = std::make_unique<DrumSequence>();
-  fresh->notes = drumSong_.flatten(beats, bpb);
+  fresh->notes = t.song.flatten(beats, bpb);
+  fresh->ends = fresh->notes;
+  std::stable_sort(fresh->ends.begin(), fresh->ends.end(), [](const DrumNote& a, const DrumNote& b) { return a.beat + a.len < b.beat + b.len; });
   for (auto& n : fresh->notes) fresh->endBeat = std::max(fresh->endBeat, n.beat + n.len);
-  drumSeq_.store(fresh.get());
-  drumRetired_.push_back(std::move(drumSeqUi_));
-  drumSeqUi_ = std::move(fresh);
-  const DrumSequence* busy = drumHazard_.load();
-  drumRetired_.erase(std::remove_if(drumRetired_.begin(), drumRetired_.end(), [busy](const auto& p) { return p.get() != busy; }),
-                     drumRetired_.end());
+  t.seq.store(fresh.get());
+  t.retired.push_back(std::move(t.seqUi));
+  t.seqUi = std::move(fresh);
+  const DrumSequence* busy = t.hazard.load();
+  t.retired.erase(std::remove_if(t.retired.begin(), t.retired.end(), [busy](const auto& p) { return p.get() != busy; }), t.retired.end());
 }
 
-void Engine::hitPad(int pad, float vel) { if (pad >= 0 && pad < kDrumPads) uiHits_.push({pad, std::clamp(vel, 0.f, 1.f)}); }
-void Engine::hitPadMidi(int pad, float vel) { if (pad >= 0 && pad < kDrumPads) midiHits_.push({pad, std::clamp(vel, 0.f, 1.f)}); }
+void Engine::hitPad(int m, int note, float vel) {
+  if (m < 0 || m >= kMidiTracks || note < 0 || note > 127) return;
+  midi_[(size_t)m]->uiHits.push({note, std::clamp(vel, 0.f, 1.f)});
+}
+
+// MIDI thread: the note goes to every target track; a drum machine plays the pads mapped to it (note-offs ignored).
+void Engine::midiInput(int note, float vel) {
+  const uint32_t mask = midiTargets_.load();
+  for (int m = 0; m < kMidiTracks; ++m) {
+    if (!(mask & (1u << m))) continue;
+    auto& t = *midi_[(size_t)m];
+    if (t.kind.load() == kMidiInstrument) { t.midiHits.push({note, std::clamp(vel, 0.f, 1.f)}); continue; }
+    if (vel <= 0.f) continue;
+    for (int p = 0; p < kDrumPads; ++p) if (t.pads[(size_t)p].midiNote.load() == note) t.midiHits.push({p, std::clamp(vel, 0.f, 1.f)});
+  }
+}
 
 double Engine::beatAtSample(double sample) const {
   TempoSection sec[kMaxTempoChanges + 1];
@@ -746,12 +822,18 @@ int Engine::beatsPerBarAt(int bar) const {
 }
 
 int64_t Engine::drumEnd() {
-  if (drumSeqUi_->notes.empty()) return 0;
   int64_t end = 0;
-  for (auto& n : drumSeqUi_->notes) {
-    const auto* s = pads_[(size_t)n.pad].sample.load();
-    const double len = s ? (double)s->l.size() / std::pow(2.0, pads_[(size_t)n.pad].tune.load() / 12.0) : 0.0;
-    end = std::max(end, (int64_t)std::llround(sampleAtBeat(n.beat) + len));
+  for (int m = 0; m < kMidiTracks; ++m) {
+    auto& t = *midi_[(size_t)m];
+    for (auto& n : t.seqUi->notes) {
+      double len;
+      if (t.kind.load() == kMidiInstrument) len = sampleAtBeat(n.beat + n.len) - sampleAtBeat(n.beat) + sr_ * 0.5;  // a release
+      else {
+        const auto* s = n.pad < kDrumPads ? t.pads[(size_t)n.pad].sample.load() : nullptr;
+        len = s ? (double)s->l.size() / std::pow(2.0, t.pads[(size_t)n.pad].tune.load() / 12.0) : 0.0;
+      }
+      end = std::max(end, (int64_t)std::llround(sampleAtBeat(n.beat) + len));
+    }
   }
   return end;
 }
@@ -762,70 +844,94 @@ size_t Engine::readSamplerTap(float* dst, size_t maxFrames) {
   return frames;
 }
 
-void Engine::startVoice(int pad, float vel, int offset) {
-  auto& p = pads_[(size_t)pad];
+void Engine::startVoice(MidiTrackState& t, int pad, float vel, int offset) {
+  if (pad < 0 || pad >= kDrumPads) return;
+  auto& p = t.pads[(size_t)pad];
   const DrumSample* s = p.sample.load(std::memory_order_acquire);
   if (!s || s->l.empty() || p.mute.load(std::memory_order_relaxed) || vel <= 0.f) return;
   const int choke = p.choke.load(std::memory_order_relaxed);
   if (choke > 0)  // the same group stops (quick fade from this note on)
-    for (auto& v : voices_)
-      if (v.s && pads_[(size_t)v.pad].choke.load(std::memory_order_relaxed) == choke && v.fadeAt < 0) v.fadeAt = std::max(offset, v.delay);
+    for (auto& v : t.voices)
+      if (v.s && t.pads[(size_t)v.pad].choke.load(std::memory_order_relaxed) == choke && v.fadeAt < 0) v.fadeAt = std::max(offset, v.delay);
   Voice* slot = nullptr;
-  for (auto& v : voices_) if (!v.s) { slot = &v; break; }
-  if (!slot) { slot = &voices_[0]; for (auto& v : voices_) if (v.age < slot->age) slot = &v; }  // all busy: the oldest goes
+  for (auto& v : t.voices) if (!v.s) { slot = &v; break; }
+  if (!slot) { slot = &t.voices[0]; for (auto& v : t.voices) if (v.age < slot->age) slot = &v; }  // all busy: the oldest goes
   const float g = vel * vel * dbToLin(p.gainDb.load(std::memory_order_relaxed));  // velocity curve: squared
   const float pan = std::clamp(p.pan.load(std::memory_order_relaxed), -1.f, 1.f);
   float gl, gr;
   if (s->r.empty()) { const float a = (pan + 1.f) * 0.7853981634f; gl = std::cos(a) * 1.41421356f; gr = std::sin(a) * 1.41421356f; }
   else { gl = std::min(1.f, 1.f - pan); gr = std::min(1.f, 1.f + pan); }
-  *slot = Voice{s, 0.0, std::pow(2.0, std::clamp(p.tune.load(std::memory_order_relaxed), -24.f, 24.f) / 12.0), g * gl, g * gr, pad, offset, -1, 1.f, ++voiceAge_};
+  *slot = Voice{s, 0.0, std::pow(2.0, std::clamp(p.tune.load(std::memory_order_relaxed), -24.f, 24.f) / 12.0), g * gl, g * gr, pad, offset, -1, 1.f, ++t.voiceAge};
   p.hits.fetch_add(1, std::memory_order_relaxed);
 }
 
-void Engine::processDrums(const SegCtx& c, bool anySolo) {
+// One MIDI track for the segment: its sound (drum voices or the instrument), then its channel. Returns whether it
+// produced anything (its channel's output is in its buffer).
+bool Engine::processMidi(int m, const SegCtx& c, bool anySolo) {
+  auto& t = *midi_[(size_t)m];
   const int n = c.n;
-  float* dl = drumBuf_[0].data(); float* dr = drumBuf_[1].data();
+  float* dl = t.buf[0].data(); float* dr = t.buf[1].data();
   std::fill_n(dl, n, 0.f); std::fill_n(dr, n, 0.f);
+  const bool drums = t.kind.load(std::memory_order_relaxed) == kMidiDrums;
+  InsertProcessor* inst = drums ? nullptr : t.inst;
   Hit h;
-  while (uiHits_.pop(h)) startVoice(h.pad, h.vel, 0);
-  while (midiHits_.pop(h)) startVoice(h.pad, h.vel, 0);
-  if (c.playing) {  // the notes that start in this segment, on their exact sample
+  for (auto* q : {&t.uiHits, &t.midiHits})
+    while (q->pop(h)) {
+      if (drums) { if (h.vel > 0.f) startVoice(t, h.pad, h.vel, 0); }
+      else if (inst) { if (h.vel > 0.f) inst->noteOn(h.pad, h.vel, 0); else inst->noteOff(h.pad, 0); }
+    }
+  // The arrangement's held notes stop when the song stops or jumps (seek, loop round).
+  const bool jumped = c.playing && t.wasPlaying && c.pos != t.nextPos;
+  if (inst && ((t.wasPlaying && !c.playing) || jumped))
+    for (int k = 0; k < 128; ++k) if (t.seqHeld[(size_t)k]) { inst->noteOff(k, 0); t.seqHeld[(size_t)k] = 0; }
+  t.wasPlaying = c.playing; t.nextPos = c.pos + n;
+  if (c.playing && (drums || inst)) {  // the notes that start (and end) in this segment, on their exact sample
     const DrumSequence* seq;
-    do { seq = drumSeq_.load(); drumHazard_.store(seq); } while (seq != drumSeq_.load());
+    do { seq = t.seq.load(); t.hazard.store(seq); } while (seq != t.seq.load());
     if (seq && !seq->notes.empty()) {
       TempoSection sec[kMaxTempoChanges + 1];
       const int ns = tempoSections(tempo_.load(std::memory_order_acquire), metro_.bpm.load(std::memory_order_relaxed),
                                    metro_.beatsPerBar.load(std::memory_order_relaxed), sr_, sec);
       const double b0 = airdaw::beatAtSample(sec, ns, (double)c.pos), b1 = airdaw::beatAtSample(sec, ns, (double)(c.pos + n));
+      auto offsetOf = [&](double beat) {
+        return (int)std::clamp<double>(std::floor(airdaw::sampleAtBeat(sec, ns, beat) - (double)c.pos + 0.5), 0.0, (double)(n - 1));
+      };
+      if (inst) {  // note-offs first, so a note that ends where the next one starts plays again
+        auto e = std::lower_bound(seq->ends.begin(), seq->ends.end(), b0, [](const DrumNote& x, double b) { return x.beat + x.len < b; });
+        for (; e != seq->ends.end() && e->beat + e->len < b1; ++e)
+          if (seq->ends.size() && t.seqHeld[(size_t)e->pad]) { inst->noteOff(e->pad, offsetOf(e->beat + e->len)); --t.seqHeld[(size_t)e->pad]; }
+      }
       auto it = std::lower_bound(seq->notes.begin(), seq->notes.end(), b0, [](const DrumNote& x, double b) { return x.beat < b; });
       for (; it != seq->notes.end() && it->beat < b1; ++it) {
-        const int off = (int)std::clamp<double>(std::floor(airdaw::sampleAtBeat(sec, ns, it->beat) - (double)c.pos + 0.5), 0.0, (double)(n - 1));
-        startVoice(it->pad, it->vel, off);
+        if (drums) startVoice(t, it->pad, it->vel, offsetOf(it->beat));
+        else { inst->noteOn(it->pad, it->vel, offsetOf(it->beat)); ++t.seqHeld[(size_t)it->pad]; }
       }
     }
   }
-  bool any = false;
-  for (auto& v : voices_) {
-    if (!v.s) continue;
-    any = true;
-    const auto& s = *v.s; const bool st = !s.r.empty();
-    const double len = (double)s.l.size() - 1.0;
-    for (int i = v.delay; i < n; ++i) {
-      if (v.fadeAt >= 0 && i >= v.fadeAt) { v.fade -= 1.f / (0.004f * (float)sr_); if (v.fade <= 0.f) { v.s = nullptr; break; } }
-      if (v.pos >= len) { v.s = nullptr; break; }
-      const size_t k = (size_t)v.pos; const float f = (float)(v.pos - (double)k);
-      const float a = s.l[k] + (s.l[k + 1] - s.l[k]) * f;
-      const float b = st ? s.r[k] + (s.r[k + 1] - s.r[k]) * f : a;
-      dl[i] += a * v.gl * v.fade; dr[i] += b * v.gr * v.fade;
-      v.pos += v.inc;
+  bool any = inst != nullptr;
+  if (drums)
+    for (auto& v : t.voices) {
+      if (!v.s) continue;
+      any = true;
+      const auto& s = *v.s; const bool st = !s.r.empty();
+      const double len = (double)s.l.size() - 1.0;
+      for (int i = v.delay; i < n; ++i) {
+        if (v.fadeAt >= 0 && i >= v.fadeAt) { v.fade -= 1.f / (0.004f * (float)sr_); if (v.fade <= 0.f) { v.s = nullptr; break; } }
+        if (v.pos >= len) { v.s = nullptr; break; }
+        const size_t k = (size_t)v.pos; const float f = (float)(v.pos - (double)k);
+        const float a = s.l[k] + (s.l[k + 1] - s.l[k]) * f;
+        const float b = st ? s.r[k] + (s.r[k + 1] - s.r[k]) * f : a;
+        dl[i] += a * v.gl * v.fade; dr[i] += b * v.gr * v.fade;
+        v.pos += v.inc;
+      }
+      v.delay = 0; if (v.fadeAt >= 0) v.fadeAt = 0;
     }
-    v.delay = 0; if (v.fadeAt >= 0) v.fadeAt = 0;
-  }
-  Channel& ch = drums_;
+  else if (inst) inst->process(dl, dr, n);
+  Channel& ch = t.ch;
   bool hasFx = false; for (auto* f : ch.insert) hasFx |= (f != nullptr);
-  if (!any && !hasFx) { ch.meter.peakL = ch.meter.peakR = ch.meter.rmsL = ch.meter.rmsR = 0.f; return; }
+  if (!any && !hasFx) { ch.meter.peakL = ch.meter.peakR = ch.meter.rmsL = ch.meter.rmsR = 0.f; return false; }
   applyGain(dl, dr, n, ch.smoothTrim, dbToLin(ch.trimDb.load(std::memory_order_relaxed)) * (ch.polarity.load(std::memory_order_relaxed) ? -1.f : 1.f));
-  runChain(ch, kMaxTracks + kNumBuses + 1, dl, dr, n);
+  runChain(ch, kMaxTracks + kNumBuses + 1 + m, dl, dr, n);
   const bool muted = ch.mute.load(std::memory_order_relaxed) || (anySolo && !ch.solo.load(std::memory_order_relaxed));
   const float target = muted ? 0.f : dbToLin(ch.gainDb.load(std::memory_order_relaxed));
   const float pan = std::clamp(ch.pan.load(std::memory_order_relaxed), -1.f, 1.f);
@@ -834,11 +940,35 @@ void Engine::processDrums(const SegCtx& c, bool anySolo) {
   for (int i = 0; i < n; ++i) { sg += step; dl[i] *= sg * gl; dr[i] *= sg * gr; }
   ch.smoothGain = target;
   updateMeter(ch.meter, dl, dr, n);
-  const int rt = ch.route.load(std::memory_order_relaxed);
-  float* ol; float* orr;
-  if (rt >= 1 && rt <= kNumBuses) { ol = busBuf_[rt - 1][0].data(); orr = busBuf_[rt - 1][1].data(); }
-  else { ol = masterBuf_[0].data(); orr = masterBuf_[1].data(); }
-  for (int i = 0; i < n; ++i) { ol[i] += dl[i]; orr[i] += dr[i]; }
+  return true;
+}
+
+// ---------------------------------------------------------------- plugin delay compensation
+// A chain's delay: its active plugins in series, a parallel group as slow as its slowest branch.
+int Engine::chainLatency(const Channel& c, const InsertProcessor* skip) const {
+  const InsertProcessor* act[kMaxInserts]; int na = 0;
+  for (auto* fx : c.insert) if (fx && fx != skip && !fx->bypassed()) act[na++] = fx;
+  int total = 0;
+  for (int i = 0; i < na;) {
+    int j = i + 1, g = std::max(0, act[i]->latencySamples());
+    while (j < na && act[j]->parallel()) { g = std::max(g, act[j]->latencySamples()); ++j; }
+    total += g; i = j;
+  }
+  return total;
+}
+
+// Adds a source into its destination through its delay line (`live` false: silence goes in).
+void Engine::delayInto(DelayLine& d, int delay, const float* l, const float* r, bool live, float* dl, float* dr, int n) {
+  delay = std::clamp(delay, 0, kMaxDelay - 1);
+  if (delay != d.delay) { std::fill(d.l.begin(), d.l.end(), 0.f); std::fill(d.r.begin(), d.r.end(), 0.f); d.delay = delay; }
+  if (delay == 0) { if (live) for (int i = 0; i < n; ++i) { dl[i] += l[i]; dr[i] += r[i]; } return; }
+  constexpr int mask = kMaxDelay - 1;
+  for (int i = 0; i < n; ++i) {
+    const int w = (d.pos + i) & mask, rd = (w - delay) & mask;
+    dl[i] += d.l[(size_t)rd]; dr[i] += d.r[(size_t)rd];
+    d.l[(size_t)w] = live ? l[i] : 0.f; d.r[(size_t)w] = live ? r[i] : 0.f;
+  }
+  d.pos = (d.pos + n) & mask;
 }
 
 void Engine::setWorkerThreads(int n) {
@@ -852,6 +982,26 @@ void Engine::process(const float* const* in, int nIn, float* const* out, int nOu
   _mm_setcsr(oldCsr | 0x8040);  // flush-to-zero + denormals-are-zero: no CPU spikes in reverb tails
 #endif
   applyCommands();
+
+  // Plugin delay compensation for this block: every path into a bus is delayed to that bus's slowest input, every
+  // path into the master (tracks routed there, buses) to the master's slowest input.
+  int lt[kMaxTracks], lm[kMidiTracks], lb[kNumBuses];
+  for (int i = 0; i < kMaxTracks; ++i) lt[i] = chainLatency(tracks_[i]);
+  for (int m = 0; m < kMidiTracks; ++m) lm[m] = chainLatency(midi_[(size_t)m]->ch) + (midi_[(size_t)m]->inst ? std::max(0, midi_[(size_t)m]->inst->latencySamples()) : 0);
+  for (int b = 0; b < kNumBuses; ++b) lb[b] = chainLatency(buses_[b]);
+  int maxIn[kNumBuses] = {}, toMaster = 0;
+  auto routeOf = [](const Channel& ch) { const int r = ch.route.load(std::memory_order_relaxed); return r >= 1 && r <= kNumBuses ? r : 0; };
+  for (int i = 0; i < kMaxTracks; ++i) { const int r = routeOf(tracks_[i]); if (r) maxIn[r - 1] = std::max(maxIn[r - 1], lt[i]); else toMaster = std::max(toMaster, lt[i]); }
+  for (int m = 0; m < kMidiTracks; ++m) { const int r = routeOf(midi_[(size_t)m]->ch); if (r) maxIn[r - 1] = std::max(maxIn[r - 1], lm[m]); else toMaster = std::max(toMaster, lm[m]); }
+  int busOut[kNumBuses];
+  for (int b = 0; b < kNumBuses; ++b) { busOut[b] = maxIn[b] + lb[b]; toMaster = std::max(toMaster, busOut[b]); }
+  int pathDelay[kMaxTracks + kMidiTracks + kNumBuses];
+  for (int i = 0; i < kMaxTracks; ++i) { const int r = routeOf(tracks_[i]); pathDelay[i] = (r ? maxIn[r - 1] : toMaster) - lt[i]; }
+  for (int m = 0; m < kMidiTracks; ++m) { const int r = routeOf(midi_[(size_t)m]->ch); pathDelay[kMaxTracks + m] = (r ? maxIn[r - 1] : toMaster) - lm[m]; }
+  for (int b = 0; b < kNumBuses; ++b) pathDelay[kMaxTracks + kMidiTracks + b] = toMaster - busOut[b];
+  const int ls = mon_.listenSlot.load(std::memory_order_relaxed);  // the meter on the master measures, it isn't in the path
+  delayTotal_.store(std::min<int64_t>(toMaster + chainLatency(master_, ls >= 0 && ls < kMaxInserts ? master_.insert[(size_t)ls] : nullptr), (int64_t)kMaxDelay),
+                    std::memory_order_relaxed);
 
   Transport& tr = transport_;
   int done = 0;
@@ -879,7 +1029,7 @@ void Engine::process(const float* const* in, int nIn, float* const* out, int nOu
     std::fill_n(masterBuf_[0].data(), n, 0.f);
     std::fill_n(masterBuf_[1].data(), n, 0.f);
     for (auto& t : tracks_) c.anySolo |= t.solo.load(std::memory_order_relaxed);
-    c.anySolo |= drums_.solo.load(std::memory_order_relaxed);
+    for (auto& m : midi_) c.anySolo |= m->ch.solo.load(std::memory_order_relaxed);
     {  // pad sampling: the chosen inputs, as they come in
       const int sl = samplerL_.load(std::memory_order_relaxed);
       if (sl >= 0 && sl < nIn) {
@@ -908,18 +1058,21 @@ void Engine::process(const float* const* in, int nIn, float* const* out, int nOu
     if (busy >= 4) pool_.run(kMaxTracks, trackFn, &job);
     else for (int i = 0; i < kMaxTracks; ++i) processTrack(i, c);
 
-    // Sum in fixed track order on this thread, so the result is bit-identical for any thread count.
+    // Sum in fixed track order on this thread, so the result is bit-identical for any thread count. Each path goes
+    // through its delay line (plugin delay compensation).
+    auto dest = [&](const Channel& ch, float*& dl, float*& dr) {
+      const int rt = routeOf(ch);
+      if (rt) { dl = busBuf_[rt - 1][0].data(); dr = busBuf_[rt - 1][1].data(); } else { dl = masterBuf_[0].data(); dr = masterBuf_[1].data(); }
+    };
     for (int ti = 0; ti < kMaxTracks; ++ti) {
-      if (!trackLive_[ti]) continue;
-      int rt = tracks_[ti].route.load(std::memory_order_relaxed);
-      float* dl; float* dr;
-      if (rt >= 1 && rt <= kNumBuses) { dl = busBuf_[rt - 1][0].data(); dr = busBuf_[rt - 1][1].data(); }
-      else { dl = masterBuf_[0].data(); dr = masterBuf_[1].data(); }
-      const float* wl = trackBuf_[ti][0].data(); const float* wr = trackBuf_[ti][1].data();
-      for (int i = 0; i < n; ++i) { dl[i] += wl[i]; dr[i] += wr[i]; }
+      float *dl, *dr; dest(tracks_[ti], dl, dr);
+      delayInto(delays_[(size_t)ti], pathDelay[ti], trackBuf_[ti][0].data(), trackBuf_[ti][1].data(), trackLive_[ti] != 0, dl, dr, n);
     }
-
-    processDrums(c, c.anySolo);
+    for (int m = 0; m < kMidiTracks; ++m) {  // MIDI tracks (on this thread: they are few)
+      const bool live = processMidi(m, c, c.anySolo);
+      float *dl, *dr; dest(midi_[(size_t)m]->ch, dl, dr);
+      delayInto(delays_[(size_t)(kMaxTracks + m)], pathDelay[kMaxTracks + m], midi_[(size_t)m]->buf[0].data(), midi_[(size_t)m]->buf[1].data(), live, dl, dr, n);
+    }
 
     // Phase 2: buses in parallel, then summed into master in bus order.
     bool anyBusSolo = false;
@@ -929,10 +1082,8 @@ void Engine::process(const float* const* in, int nIn, float* const* out, int nOu
     if (busy >= 4) pool_.run(kNumBuses, busFn, &bjob);
     else for (int i = 0; i < kNumBuses; ++i) processBus(i, n, anyBusSolo);
     float* ml = masterBuf_[0].data(); float* mr = masterBuf_[1].data();
-    for (int bi = 0; bi < kNumBuses; ++bi) {
-      const float* bl = busBuf_[bi][0].data(); const float* br = busBuf_[bi][1].data();
-      for (int i = 0; i < n; ++i) { ml[i] += bl[i]; mr[i] += br[i]; }
-    }
+    for (int bi = 0; bi < kNumBuses; ++bi)
+      delayInto(delays_[(size_t)(kMaxTracks + kMidiTracks + bi)], pathDelay[kMaxTracks + kMidiTracks + bi], busBuf_[bi][0].data(), busBuf_[bi][1].data(), true, ml, mr, n);
 
     // Phase 3: master. The listening slot (the Hit Record Meter) is not part of the chain: it measures after the master
     // fader, like every other meter and the export (on B it measures the reference instead, below).
@@ -956,7 +1107,7 @@ void Engine::process(const float* const* in, int nIn, float* const* out, int nOu
       const int64_t len = (int64_t)ref->l.size();
       const bool sync = mon_.refSync.load(std::memory_order_relaxed);
       { const int64_t sk = mon_.refSeek.exchange(-1); if (sk >= 0 && !sync) mon_.refPos.store(std::min(sk, len)); }
-      const int64_t rp = sync ? c.pos : mon_.refPos.load(std::memory_order_relaxed);
+      const int64_t rp = sync ? std::max<int64_t>(0, c.pos - delayTotal_.load(std::memory_order_relaxed)) : mon_.refPos.load(std::memory_order_relaxed);  // synced: with the (delayed) mix
       const bool playing = sync ? c.playing : mon_.refPlaying.load(std::memory_order_relaxed);
       float* rl = refBuf_[0].data(); float* rr = refBuf_[1].data();
       if (playing || onB) {
@@ -994,7 +1145,7 @@ void Engine::process(const float* const* in, int nIn, float* const* out, int nOu
       addClick(ml, mr, n, tr.countInTotal.load() - ciLeft);
       tr.countInLeft.compare_exchange_strong(ciLeft, ciLeft - n);  // a stop() in between wins
     } else if (c.playing && metro_.enabled.load(std::memory_order_relaxed)) {
-      addClick(ml, mr, n, c.pos);
+      if (const int64_t d = delayTotal_.load(std::memory_order_relaxed); c.pos >= d) addClick(ml, mr, n, c.pos - d);  // in time with the delayed mix
     }
 
     for (int o = 0; o < nOut; ++o) {

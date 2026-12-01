@@ -25,8 +25,11 @@ constexpr int kMaxTracks = 24;
 constexpr int kNumBuses = 4;
 constexpr int kMaxInserts = 32;  // per channel (the UI shows one Inserts button, no slot count)
 constexpr int kMaxBlock = 8192;
-// Channel ids: 0..23 tracks, 100..103 buses, 200 master, 300 the drum machine (kDrumChannel, drums.h).
-inline bool validChannelId(int id) { return (id >= 0 && id < kMaxTracks) || (id >= 100 && id < 100 + kNumBuses) || id == 200 || id == 300; }
+// Channel ids: 0..23 tracks, 100..103 buses, 200 master, 300..307 MIDI tracks (kMidiBase, drums.h).
+inline bool validChannelId(int id) {
+  return (id >= 0 && id < kMaxTracks) || (id >= 100 && id < 100 + kNumBuses) || id == 200 || (id >= kMidiBase && id < kMidiBase + kMidiTracks);
+}
+inline bool isMidiId(int id) { return id >= kMidiBase && id < kMidiBase + kMidiTracks; }
 
 enum class Route : int { Master = 0, Bus1, Bus2, Bus3, Bus4 };  // value-1 = bus index
 
@@ -141,7 +144,7 @@ class Engine {
   Channel& track(int i) { return tracks_[i]; }
   Channel& bus(int i) { return buses_[i]; }
   Channel& master() { return master_; }
-  Channel& drums() { return drums_; }  // the drum machine's channel (id kDrumChannel)
+  Channel& midiChannel(int m) { return midi_[(size_t)m]->ch; }  // MIDI track m's mixer channel (id kMidiBase + m)
 
   // --- UI thread ---
   // channelId: 0..23 tracks, 100..103 buses, 200 master.
@@ -208,21 +211,38 @@ class Engine {
   bool trackFrameAt(int track, int64_t p, float& l, float& r) const;
   int64_t trackEnd(int track) const;  // end of everything the track plays (0 = nothing)
 
-  // --- drum machine (UI thread unless noted) ---
-  DrumPad& pad(int i) { return pads_[(size_t)i]; }
+  // --- MIDI tracks (UI thread unless noted). m = 0..kMidiTracks-1. Each is a drum machine or an instrument. ---
+  int midiKind(int m) const { return midi_[(size_t)m]->kind.load(); }
+  void setMidiKind(int m, int kind);          // also silences what plays
+  bool midiUsed(int m) const;                 // notes, sounds, an instrument or a changed channel
+  void resetMidiTrack(int m);                 // back to a fresh drum machine with nothing on it (and no instrument)
+  DrumPad& pad(int m, int i) { return midi_[(size_t)m]->pads[(size_t)i]; }
   // A sound for a pad: "synth:<kit>/<sound>" or a WAV file (converted to this rate). Kept for the engine's lifetime
   // and shared by every pad that uses the same source. nullptr: unknown sound or unreadable file.
   const DrumSample* drumSample(const std::string& source);
-  bool setPadSound(int pad, const std::string& source, const std::string& name);  // false: could not load it
-  // The arrangement. Published as a flat note list (see DrumSong::flatten); call republishDrums() after the tempo map
-  // or the time signature changes (patterns are placed by bar).
-  void setDrumSong(DrumSong s);
-  const DrumSong& drumSong() const { return drumSong_; }
-  int drumSongVersion() const { return drumVersion_; }  // changes with every setDrumSong (the editor notices undo)
+  bool setPadSound(int m, int pad, const std::string& source, const std::string& name);  // false: could not load it
+  // Instrument tracks: the instrument (nullptr removes it; the engine owns it). Its inserts come after it.
+  bool setInstrument(int m, std::unique_ptr<InsertProcessor> inst);
+  InsertProcessor* instrument(int m) const { return midi_[(size_t)m]->instOwned.get(); }
+  // The arrangement. Published as a flat note list (see DrumSong::flatten); republishDrums() after the tempo map or the
+  // time signature changes (patterns are placed by bar).
+  void setDrumSong(int m, DrumSong s);
+  const DrumSong& drumSong(int m) const { return midi_[(size_t)m]->song; }
+  int drumSongVersion(int m) const { return midi_[(size_t)m]->version; }  // changes with every setDrumSong (undo)
   void republishDrums();
-  void hitPad(int pad, float vel);      // plays a pad now (UI thread)
-  void hitPadMidi(int pad, float vel);  // plays a pad now (the MIDI input thread)
-  int64_t drumEnd();                    // the sample where the last drum note has rung out (0: none)
+  // Plays now: drum machine: pad `note` (vel > 0); instrument: MIDI note on (vel > 0) or off (vel 0). UI thread.
+  void hitPad(int m, int note, float vel);
+  // The MIDI input (MIDI thread): goes to the target tracks (setMidiTargets); drum machines map notes to pads.
+  void midiInput(int note, float vel);
+  void setMidiTargets(uint32_t mask) { midiTargets_.store(mask); }  // bit m: MIDI track m hears the MIDI input
+  int64_t drumEnd();                    // the sample where the last MIDI track note has rung out (0: none)
+
+  // --- plugin delay compensation ---
+  // Hosted plugins can delay their sound (look-ahead, linear phase). Every path to the master is delayed to the
+  // slowest one so all of them stay in time; the mix then comes out this many samples late, which recording, the
+  // click, the synced reference and exports take into account. Updated every block (audio thread writes).
+  int64_t pluginDelay() const { return delayTotal_.load(std::memory_order_relaxed); }
+  static constexpr int kMaxDelay = 1 << 15;  // per path (0.34 s at 96 kHz); longer plugin delays are not compensated
   // Beats <-> samples with the current tempo map (UI helpers).
   double beatAtSample(double sample) const;
   double sampleAtBeat(double beat) const;
@@ -267,9 +287,8 @@ class Engine {
   // in: nIn hardware input buffers; out: nOut (>=2) hardware output buffers (stereo main out).
   void process(const float* const* in, int nIn, float* const* out, int nOut, int n);
 
-  // Fixed latency the engine adds (0: all Airwindows inserts are zero-latency).
-  // Latency the engine adds. Hosted plugins that report latency are NOT yet delay-compensated.
-  int latencySamples() const { return 0; }
+  // Latency the engine adds: the plugin delay compensation (0 with Airwindows only).
+  int latencySamples() const { return (int)pluginDelay(); }
 
  private:
   // slot >= 0: put `fx` in that slot (the old one is handed back to be freed).
@@ -280,9 +299,13 @@ class Engine {
   struct SegCtx;
   void processTrack(int ti, const SegCtx& c);
   bool applyAutomation(int64_t pos);  // audio thread; false: no lanes
-  void processDrums(const SegCtx& c, bool anySolo);  // audio thread: voices, then the channel
-  void startVoice(int pad, float vel, int offset);    // audio thread
-  void publishDrums();
+  struct MidiTrackState;
+  bool processMidi(int m, const SegCtx& c, bool anySolo);  // audio thread: voices or the instrument, then the channel
+  void startVoice(MidiTrackState& t, int pad, float vel, int offset);  // audio thread
+  void publishDrums(int m);
+  int chainLatency(const Channel& c, const InsertProcessor* skip = nullptr) const;  // audio thread
+  struct DelayLine;
+  void delayInto(DelayLine& d, int delay, const float* l, const float* r, bool live, float* dl, float* dr, int n);
   void dropInsertLanes(const InsertProcessor* fx);  // UI thread
   void processBus(int bi, int n, bool anyBusSolo);
   Channel* resolve(int id);
@@ -322,7 +345,7 @@ class Engine {
   std::array<Channel, kNumBuses> buses_;
   Channel master_;
   // UI-side ownership map (what the UI believes is installed).
-  std::array<std::array<std::unique_ptr<InsertProcessor>, kMaxInserts>, kMaxTracks + kNumBuses + 2> owned_;  // + master, drums
+  std::array<std::array<std::unique_ptr<InsertProcessor>, kMaxInserts>, kMaxTracks + kNumBuses + 1 + kMidiTracks> owned_;  // + master, MIDI
   std::vector<std::unique_ptr<InsertProcessor>> retiring_;
   InsertFactory factory_;  // removed, awaiting return from audio thread
   Spsc<Cmd, 1024> toAudio_;
@@ -333,25 +356,38 @@ class Engine {
   std::array<std::vector<float>, 2> work_;
   std::array<std::array<std::vector<float>, 2>, kMaxTracks> trackBuf_;
   // Per channel (tracks, buses, master): dry L/R for the wet / dry, a parallel group's input L/R and its sum L/R.
-  std::array<std::array<std::vector<float>, 6>, kMaxTracks + kNumBuses + 2> chainBuf_;
+  std::array<std::array<std::vector<float>, 6>, kMaxTracks + kNumBuses + 1 + kMidiTracks> chainBuf_;
   std::array<char, kMaxTracks> trackLive_{};
-  // Drum machine
-  Channel drums_;
-  std::array<DrumPad, kDrumPads> pads_;
-  DrumSong drumSong_;
-  int drumVersion_ = 0;
-  std::vector<std::pair<std::string, std::unique_ptr<DrumSample>>> drumSamples_;  // loaded sounds, by source
-  std::atomic<const DrumSequence*> drumSeq_{nullptr};
-  std::atomic<const DrumSequence*> drumHazard_{nullptr};
-  std::unique_ptr<DrumSequence> drumSeqUi_;
-  std::vector<std::unique_ptr<DrumSequence>> drumRetired_;
-  struct Hit { int pad; float vel; };
-  Spsc<Hit, 256> uiHits_, midiHits_;
+  // MIDI tracks
+  struct Hit { int pad; float vel; };  // vel 0: note off (instruments)
   struct Voice { const DrumSample* s = nullptr; double pos = 0, inc = 1; float gl = 0, gr = 0; int pad = -1, delay = 0, fadeAt = -1; float fade = 1.f; uint64_t age = 0; };
   static constexpr int kVoices = 64;
-  std::array<Voice, kVoices> voices_;
-  uint64_t voiceAge_ = 0;
-  std::array<std::vector<float>, 2> drumBuf_;
+  struct MidiTrackState {
+    Channel ch;
+    std::atomic<int> kind{kMidiDrums};
+    std::array<DrumPad, kDrumPads> pads;
+    DrumSong song;            // UI thread
+    int version = 0;
+    std::atomic<const DrumSequence*> seq{nullptr}, hazard{nullptr};
+    std::unique_ptr<DrumSequence> seqUi;
+    std::vector<std::unique_ptr<DrumSequence>> retired;
+    Spsc<Hit, 256> uiHits, midiHits;
+    std::array<Voice, kVoices> voices;
+    uint64_t voiceAge = 0;
+    std::unique_ptr<InsertProcessor> instOwned;  // UI side
+    InsertProcessor* inst = nullptr;             // audio thread
+    std::array<uint8_t, 128> seqHeld{};          // audio thread: notes the arrangement started on the instrument
+    bool wasPlaying = false; int64_t nextPos = -1;
+    std::array<std::vector<float>, 2> buf;
+  };
+  std::array<std::unique_ptr<MidiTrackState>, kMidiTracks> midi_;
+  std::vector<std::pair<std::string, std::unique_ptr<DrumSample>>> drumSamples_;  // loaded sounds, by source
+  std::atomic<uint32_t> midiTargets_{1};
+  static constexpr int kInstCmd = -2;  // a Cmd that installs a MIDI track's instrument
+  // Plugin delay compensation: one delay line per path into a bus or the master (tracks, MIDI tracks, buses).
+  struct DelayLine { std::vector<float> l, r; int pos = 0, delay = 0; };
+  std::array<DelayLine, kMaxTracks + kMidiTracks + kNumBuses> delays_;
+  std::atomic<int64_t> delayTotal_{0};
   std::atomic<int> samplerL_{-1}, samplerR_{-1};
   FloatRing samplerTap_{1u << 21};  // ~10 s of stereo at 96 kHz
   // Automation: the published set (audio thread reads), what the UI last published, and older sets waiting to be freed.

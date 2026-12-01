@@ -108,28 +108,32 @@ Job::Job(std::unique_ptr<airdaw::Engine> copy, const Settings& s, juce::File mix
   auto& e = *e_;
   for (int t = 0; t < airdaw::kMaxTracks; ++t) { trackSolo_.push_back(e.track(t).solo.load()); trackMute_.push_back(e.track(t).mute.load()); }
   for (int b = 0; b < airdaw::kNumBuses; ++b) { busSolo_.push_back(e.bus(b).solo.load()); busMute_.push_back(e.bus(b).mute.load()); }
-  drumSolo_ = e.drums().solo.load(); drumMute_ = e.drums().mute.load();
+  for (int m = 0; m < airdaw::kMidiTracks; ++m) { midiSolo_.push_back(e.midiChannel(m).solo.load()); midiMute_.push_back(e.midiChannel(m).mute.load()); }
   std::vector<int> ids; for (int t = 0; t < airdaw::kMaxTracks; ++t) ids.push_back(t);
   for (int b = 0; b < airdaw::kNumBuses; ++b) ids.push_back(100 + b);
-  ids.push_back(200); ids.push_back(airdaw::kDrumChannel);
+  ids.push_back(200);
+  for (int m = 0; m < airdaw::kMidiTracks; ++m) ids.push_back(airdaw::kMidiBase + m);
   for (int id : ids) {
     bool any = false; for (int sl = 0; sl < airdaw::kMaxInserts; ++sl) any |= e.insertAt(id, sl) != nullptr;
     if (any) chains_.push_back({id, airdaw::chainToJson(e, id)});
   }
   bool anyTS = false, anyBS = false;
   for (bool b : trackSolo_) anyTS |= b;
-  anyTS |= drumSolo_;
+  for (bool b : midiSolo_) anyTS |= b;
   for (bool b : busSolo_) anyBS |= b;
   auto audible = [&](int t) {
     if (!(e.track(t).take.load() || e.comp(t)) || trackMute_[(size_t)t] || (anyTS && !trackSolo_[(size_t)t])) return false;
     const int r = e.track(t).route.load(); if (r <= 0) return true;
     return !busMute_[(size_t)(r - 1)] && (!anyBS || busSolo_[(size_t)(r - 1)]);
   };
-  const bool drumsOn = [&] {  // the drum machine plays something and is heard
-    if (e.drumEnd() <= 0 || drumMute_ || (anyTS && !drumSolo_)) return false;
-    const int r = e.drums().route.load(); if (r <= 0) return true;
+  auto midiOn = [&](int m) {  // a MIDI track that plays notes and is heard
+    const auto& sg = e.drumSong(m);
+    bool notes = !sg.timeline.empty(); for (auto& pl : sg.placements) notes |= pl.pattern >= 0 && pl.pattern < (int)sg.patterns.size() && !sg.patterns[(size_t)pl.pattern].notes.empty();
+    if (sg.mode == airdaw::DrumSong::Timeline) notes = !sg.timeline.empty();
+    if (!notes || midiMute_[(size_t)m] || (anyTS && !midiSolo_[(size_t)m])) return false;
+    const int r = e.midiChannel(m).route.load(); if (r <= 0) return true;
     return !busMute_[(size_t)(r - 1)] && (!anyBS || busSolo_[(size_t)(r - 1)]);
-  }();
+  };
   const auto ext = extension(s_.format);
   int n = 0;
   auto stemFile = [&](const juce::String& name) {
@@ -138,16 +142,19 @@ Job::Job(std::unique_ptr<airdaw::Engine> copy, const Settings& s, juce::File mix
   if (s_.mix()) items_.push_back({0, -1, mixFile_, "the mix"});
   if (s_.what == TrackStems || s_.what == MixTrackStems)
     for (int t = 0; t < airdaw::kMaxTracks; ++t) if (audible(t)) items_.push_back({1, t, stemFile(e.track(t).name), juce::String(e.track(t).name)});
-  if ((s_.what == TrackStems || s_.what == MixTrackStems) && drumsOn) items_.push_back({3, 0, stemFile(e.drums().name), juce::String(e.drums().name)});
+  if (s_.what == TrackStems || s_.what == MixTrackStems)
+    for (int m = 0; m < airdaw::kMidiTracks; ++m) if (midiOn(m)) items_.push_back({3, m, stemFile(e.midiChannel(m).name), juce::String(e.midiChannel(m).name)});
   if (s_.what == BusStems || s_.what == MixBusStems) {
     for (int b = 0; b < airdaw::kNumBuses; ++b) {
-      bool any = drumsOn && e.drums().route.load() == b + 1;
+      bool any = false;
+      for (int m = 0; m < airdaw::kMidiTracks; ++m) any |= midiOn(m) && e.midiChannel(m).route.load() == b + 1;
       for (int t = 0; t < airdaw::kMaxTracks; ++t) any |= audible(t) && e.track(t).route.load() == b + 1;
       if (any) items_.push_back({2, b, stemFile(e.bus(b).name), juce::String(e.bus(b).name)});
     }
     for (int t = 0; t < airdaw::kMaxTracks; ++t)
       if (audible(t) && e.track(t).route.load() == 0) items_.push_back({1, t, stemFile(e.track(t).name), juce::String(e.track(t).name)});
-    if (drumsOn && e.drums().route.load() == 0) items_.push_back({3, 0, stemFile(e.drums().name), juce::String(e.drums().name)});
+    for (int m = 0; m < airdaw::kMidiTracks; ++m)
+      if (midiOn(m) && e.midiChannel(m).route.load() == 0) items_.push_back({3, m, stemFile(e.midiChannel(m).name), juce::String(e.midiChannel(m).name)});
   }
 }
 
@@ -184,7 +191,7 @@ void Job::prepare(const Item& it, bool fresh) {
     e.collectGarbage();
     for (auto& [id, js] : chains_) airdaw::chainFromJson(e, id, js);
   }
-  bool anyTS = drumSolo_; for (bool b : trackSolo_) anyTS |= b;
+  bool anyTS = false; for (bool b : trackSolo_) anyTS |= b; for (bool b : midiSolo_) anyTS |= b;
   for (int t = 0; t < airdaw::kMaxTracks; ++t) {
     auto& c = e.track(t);
     if (it.kind == 0) { c.solo = (bool)trackSolo_[(size_t)t]; c.mute = (bool)trackMute_[(size_t)t]; }
@@ -192,12 +199,13 @@ void Job::prepare(const Item& it, bool fresh) {
     else if (it.kind == 3) { c.solo = false; c.mute = (bool)trackMute_[(size_t)t]; }
     else { c.solo = false; c.mute = trackMute_[(size_t)t] || c.route.load() != it.index + 1 || (anyTS && !trackSolo_[(size_t)t]); }
   }
-  {  // the drum machine: kind 3 is its own stem
-    auto& d = e.drums();
-    if (it.kind == 0) { d.solo = drumSolo_; d.mute = drumMute_; }
-    else if (it.kind == 1) { d.solo = false; d.mute = drumMute_; }
-    else if (it.kind == 3) { d.solo = true; d.mute = drumMute_; }
-    else { d.solo = false; d.mute = drumMute_ || d.route.load() != it.index + 1 || (anyTS && !drumSolo_); }
+  for (int m = 0; m < airdaw::kMidiTracks; ++m) {  // MIDI tracks: kind 3 (index m) is its own stem
+    auto& d = e.midiChannel(m);
+    const bool so = midiSolo_[(size_t)m], mu = midiMute_[(size_t)m];
+    if (it.kind == 0) { d.solo = so; d.mute = mu; }
+    else if (it.kind == 1) { d.solo = false; d.mute = mu; }
+    else if (it.kind == 3) { d.solo = it.index == m; d.mute = mu; }
+    else { d.solo = false; d.mute = mu || d.route.load() != it.index + 1 || (anyTS && !so); }
   }
   for (int b = 0; b < airdaw::kNumBuses; ++b) {
     auto& c = e.bus(b);

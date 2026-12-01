@@ -26,7 +26,7 @@ std::vector<DrumNote> DrumSong::flatten(const std::vector<double>& beatsAtBar, c
     }
   }
   std::stable_sort(out.begin(), out.end(), [](const DrumNote& a, const DrumNote& b) { return a.beat < b.beat; });
-  out.erase(std::remove_if(out.begin(), out.end(), [](const DrumNote& n) { return n.pad < 0 || n.pad >= kDrumPads || n.beat < 0.0; }), out.end());
+  out.erase(std::remove_if(out.begin(), out.end(), [](const DrumNote& n) { return n.pad < 0 || n.pad > 127 || n.beat < 0.0; }), out.end());
   return out;
 }
 

@@ -2,6 +2,8 @@
 #include "../midi/MidiControl.h"
 #include "PluginsPanel.h"
 #include "CategoryPicker.h"
+#include "../PluginCatalog.h"
+#include "../Vst3Insert.h"
 #include "airdaw/fx_host.h"
 #include "airdaw/session.h"
 #include <set>
@@ -710,8 +712,54 @@ class AddCard : public juce::Component {
       names_.add(list[(size_t)i].name);
     }
     flush();
+    // VST3 effects found by the plugin scan, by maker (ids from 30000; 39999: scan now)
+    vst3_ = PluginCatalog::get().effects();
+    {
+      CategoryGroup g; juce::String maker;
+      auto flushV = [&] { if (!g.items.empty()) box_.groups.push_back(std::move(g)); g = {}; };
+      for (int i = 0; i < (int)vst3_.size(); ++i) {
+        const auto& d = vst3_[(size_t)i];
+        const auto mk = d.manufacturerName.isEmpty() ? juce::String("Other") : d.manufacturerName;
+        if (mk != maker) { flushV(); maker = mk; g.name = "VST3 " + juce::String(juce::CharPointer_UTF8("\xc2\xb7 ")) + mk; }
+        box_.addItem(d.name, 30000 + i); g.items.push_back({30000 + i, d.name});
+      }
+      flushV();
+      CategoryGroup scan{"VST3: scan for plugins", {}};
+      box_.addItem(juce::String(juce::CharPointer_UTF8("Scan this computer for VST3 plugins\xe2\x80\xa6")), 39999);
+      scan.items.push_back({39999, juce::String(juce::CharPointer_UTF8("Scan this computer for VST3 plugins\xe2\x80\xa6"))});
+      box_.groups.push_back(std::move(scan));
+    }
     box_.onChange = [this] {
       const int id = box_.getSelectedId(); if (id <= 0) return;
+      if (id == 39999) {  // a scan; the picker lists the new plugins the next time it opens
+        box_.setSelectedId(0, juce::dontSendNotification);
+        if (PluginCatalog::get().scanning()) { ctx_.note("A VST3 scan is already running"); return; }
+        ctx_.note("Scanning for VST3 plugins (it runs in the background)...");
+        auto note = ctx_.note;
+        PluginCatalog::get().scan([note](int found, juce::StringArray failed) {
+          if (note) note("VST3 scan: " + juce::String(found) + " plugins" + (failed.isEmpty() ? juce::String() : ", " + juce::String(failed.size()) + " could not be read"));
+        });
+        return;
+      }
+      if (id >= 30000 && id - 30000 < (int)vst3_.size()) {  // a VST3 effect
+        const auto d = vst3_[(size_t)(id - 30000)];
+        const bool several = PluginCatalog::get().severalInFile(d);
+        juce::Component::SafePointer<AddCard> sp(this);
+        juce::MessageManager::callAsync([this, d, several, sp] {
+          if (!sp) return;
+          auto* e = ctx_.engine(); if (!e) return;
+          juce::String err;
+          auto p = Vst3Insert::load(juce::File(d.fileOrIdentifier), e->sampleRate(), err, several ? d.name : juce::String());
+          if (!p) { ctx_.note("Could not load " + d.name + (err.isNotEmpty() ? ": " + err : juce::String())); return; }
+          const int lat = p->latencySamples();
+          if (!e->setInsertProcessor(ch_, slot_, std::move(p))) { ctx_.note("Could not load " + d.name); return; }
+          ctx_.note("Loaded " + d.name + " (VST3) into slot " + juce::String(slot_ + 1)
+                    + (lat > 0 ? ", " + juce::String(lat) + " samples of delay, compensated" : juce::String()));
+          auto refresh = refresh_;
+          refresh(slot_);
+        });
+        return;
+      }
       const int i = id >= 10000 ? id - 10000 : id - 1;  // index into names_
       const auto n = names_[i];
       juce::Component::SafePointer<AddCard> sp(this);
@@ -774,6 +822,7 @@ class AddCard : public juce::Component {
  private:
   AppCtx& ctx_; int ch_, slot_; bool& showOld_; bool rack_; std::function<void(int)> refresh_;
   PluginCombo box_; juce::TextButton old_; juce::StringArray names_; int count_ = 0;
+  std::vector<juce::PluginDescription> vst3_;  // the VST3 effects listed (ids 30000 +)
   juce::Image plate_; juce::Point<int> plateSize_; float plateScale_ = 0.f;
 };
 

@@ -1,5 +1,6 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "MainComponent.h"
+#include "PluginCatalog.h"
 #include "ui/AppIcon.h"
 #include "ui/FullScreen.h"
 
@@ -26,7 +27,8 @@ class AirDawApp : public juce::JUCEApplication {
   // One AirDAW at a time (two would fight over the ASIO driver): opening another project from Explorer hands it to the
   // running window. Snapshot test runs are separate instances.
   bool moreThanOneInstanceAllowed() override {
-    return getCommandLineParameters().contains("--snapshot") || getCommandLineParameters().contains("--render-icon");
+    return getCommandLineParameters().contains("--snapshot") || getCommandLineParameters().contains("--render-icon")
+        || getCommandLineParameters().contains("--vst3-describe");
   }
   void anotherInstanceStarted(const juce::String& commandLine) override {
     if (!window_) return;
@@ -38,6 +40,10 @@ class AirDawApp : public juce::JUCEApplication {
     const auto args = getCommandLineParameterArray();
     auto arg = [&](const char* key) { const int i = args.indexOf(key); return i >= 0 && i + 1 < args.size() ? args[i + 1] : juce::String(); };
     const juce::String snap = arg("--snapshot"), size = arg("--size");
+    if (const auto plugin = arg("--vst3-describe"); plugin.isNotEmpty()) {  // the plugin scan's helper run (PluginCatalog)
+      setApplicationReturnValue(PluginCatalog::describe(juce::File(plugin), juce::File(arg("--out"))) ? 0 : 1);
+      quit(); return;
+    }
     if (const auto iconDir = arg("--render-icon"); iconDir.isNotEmpty()) {
       setApplicationReturnValue(ui::renderAppIcons(juce::File::getCurrentWorkingDirectory().getChildFile(iconDir)) ? 0 : 1);
       quit(); return;

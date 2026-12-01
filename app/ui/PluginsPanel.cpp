@@ -1,4 +1,5 @@
 #include "PluginsPanel.h"
+#include "../PluginCatalog.h"
 #include <thread>
 #include "airdaw/fx_host.h"
 #include "airdaw/fx_library.h"
@@ -74,7 +75,34 @@ static juce::String httpGet(const juce::String& url, juce::String& err) {
 }
 
 // ---------------------------------------------------------------- panel
+void PluginsPanel::timerCallback() {
+  repaint();
+  if (st_ != St::Downloading && !PluginCatalog::get().scanning()) stopTimer();
+}
+
 PluginsPanel::PluginsPanel(AppCtx& ctx) : ctx_(ctx) {
+  for (auto* b : {&vstScan_, &vstFolder_}) addAndMakeVisible(*b);
+  vstScan_.setTooltip("Look through the VST3 folders for plugins (in the background). Effects then show in the insert picker, instruments in MIDI tracks.");
+  vstScan_.onClick = [this] {
+    if (PluginCatalog::get().scanning()) return;
+    vstMsg_.clear();
+    auto alive = alive_;
+    PluginCatalog::get().scan([this, alive](int found, juce::StringArray failed) {
+      if (!alive->load()) return;
+      vstMsg_ = juce::String(found) + " found" + (failed.isEmpty() ? juce::String() : ", " + juce::String(failed.size()) + " could not be read");
+      if (ctx_.note) ctx_.note("VST3 scan: " + vstMsg_);
+      repaint();
+    });
+    startTimerHz(4);
+  };
+  vstFolder_.setTooltip("Another folder with VST3 plugins (then scan)");
+  vstFolder_.onClick = [this] {
+    chooser_ = std::make_unique<juce::FileChooser>("A folder with VST3 plugins", juce::File::getSpecialLocation(juce::File::globalApplicationsDirectory));
+    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [this](const juce::FileChooser& c) {
+      if (c.getResult() == juce::File()) return;
+      PluginCatalog::get().addFolder(c.getResult()); vstMsg_ = "added " + c.getResult().getFileName() + ": scan to look in it"; repaint();
+    });
+  };
   for (auto* b : {&checkBtn_, &installBtn_, &rollBtn_}) { addAndMakeVisible(*b); b->getProperties().set("fontH", 11.5); b->getProperties().set("noUpper", true); }
   checkBtn_.onClick = [this] { check(); };
   installBtn_.onClick = [this] { install(); };
@@ -267,6 +295,7 @@ int PluginsPanel::preferredHeight() const {
   h += 38;                                   // buttons
   if (st_ == St::Available && !whatsNew_.isEmpty()) h += 26 + juce::jmin(10, whatsNew_.size()) * 22 + (whatsNew_.size() > 10 ? 22 : 0);
   h += 2 * 34 + 8 + 50;                      // options, footnote
+  h += 18 + 30 + 2 * 24 + 8 + 38;            // VST3: title, found / folders, buttons
   return h;
 }
 
@@ -337,6 +366,21 @@ void PluginsPanel::paint(juce::Graphics& g) {
   g.setFont(Theme::uiFont(11.f));
   g.drawFittedText("Nothing is installed unless you press Install update. Old builds are kept so you can roll back. "
                    "New builds activate at the next launch.", in.removeFromTop(48), juce::Justification::topLeft, 3);
+  // VST3 plugins on this computer (the insert picker and MIDI tracks list them)
+  in.removeFromTop(18);
+  g.setColour(t.am().withAlpha(0.25f)); g.fillRect(in.getX(), in.getY() - 9, in.getWidth(), 1);
+  g.setColour(Theme::cream()); g.setFont(Theme::spaced(Theme::uiFont(11.5f, true), 0.2f));
+  g.drawText("VST3 PLUGINS", in.removeFromTop(30), juce::Justification::centredLeft);
+  auto& cat = PluginCatalog::get();
+  juce::String found;
+  if (cat.scanning()) found = juce::String(juce::CharPointer_UTF8("scanning\xe2\x80\xa6 ")) + juce::File(cat.progress()).getFileName();
+  else if (cat.count() == 0) found = "none yet: scan this computer";
+  else found = juce::String((int)cat.effects().size()) + " effects" + dot + juce::String((int)cat.instruments().size()) + " instruments";
+  row("FOUND", found, cat.count() > 0 || cat.scanning() ? t.readout() : Theme::dim());
+  const auto paths = cat.folders();
+  juce::String where = paths.getNumPaths() > 0 ? paths[0].getFullPathName() : juce::String("-");
+  if (paths.getNumPaths() > 1) where << " + " << (paths.getNumPaths() - 1);
+  row("FOLDERS", vstMsg_.isNotEmpty() ? vstMsg_ : where, Theme::dim());
 }
 
 void PluginsPanel::resized() {
@@ -357,6 +401,9 @@ void PluginsPanel::resized() {
   auto o = in.removeFromTop(34).withTrimmedLeft(170).reduced(0, 5);
   const int ow = o.getWidth() / 2;
   for (auto& b : old_) { b.setBounds(o.removeFromLeft(ow).reduced(2, 0)); }
+  in.removeFromTop(8 + 50 + 18 + 30 + 2 * 24 + 8);
+  auto vb = in.removeFromTop(38).withTrimmedBottom(8);
+  vstScan_.setBounds(vb.removeFromLeft(vb.getWidth() / 2 - 2)); vb.removeFromLeft(4); vstFolder_.setBounds(vb);
 }
 
 }  // namespace ui
