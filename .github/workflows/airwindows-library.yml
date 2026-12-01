@@ -55,7 +55,7 @@ jobs:
             lib: AirwindowsFX.dll
             zip: AirwindowsFX-win64.zip
             manifest: manifest.json
-          - os: macos-14
+          - os: macos-latest
             lib: libAirwindowsFX.dylib
             zip: AirwindowsFX-macos.zip
             manifest: manifest-macos.json
