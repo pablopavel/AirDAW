@@ -1919,7 +1919,8 @@ void MainComponent::runScenario(const juce::String& nameIn) {
   }
   if (name.startsWith("perf")) {  // test hook: CPU use over 4 s (UI thread, whole process), the main timer's cost, a full paint
     // variants: perf-hw (Hardware look), perf-listen (Listen mode), perf-nodock (no meter dock), perf-play (playing)
-    if (name.contains("-hw2")) { T().applyPreset("hardware2"); applyTheme(); }
+    if (name.contains("-gs")) { T().applyPreset("garage"); applyTheme(); }
+    else if (name.contains("-hw2")) { T().applyPreset("hardware2"); applyTheme(); }
     else if (name.contains("-hw")) { T().applyPreset("hardware"); applyTheme(); }
     if (name.contains("-listen")) setListen(true);
     if (name.contains("-nodock")) { dockShown_ = false; resized(); }
@@ -1993,6 +1994,7 @@ void MainComponent::runScenario(const juce::String& nameIn) {
     toggleDisplayPanel();
   }
   if (name == "hw-listen") { T().applyPreset("hardware"); applyTheme(); setListen(true); }
+  if (name == "gs-listen") { T().applyPreset("garage"); applyTheme(); setListen(true); }
   if (name == "hw2-listen") { T().applyPreset("hardware2"); applyTheme(); setListen(true); }  // test hook: the Hardware look's big master
   if (name.startsWith("lookx-")) { T().applyPreset(name.fromFirstOccurrenceOf("lookx-", false, false)); applyTheme(); }  // test hook: a preset, no panel
   if (name == "blue") { T().hue = 215.f; applyTheme(); }

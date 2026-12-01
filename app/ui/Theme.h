@@ -75,11 +75,18 @@ class Theme : public juce::ChangeBroadcaster {
   // Faceplate (mockup .brush and the Faceplate option): palette gradient + texture.
   void drawBrush(juce::Graphics& g, juce::Rectangle<float> r, bool bus = false, juce::uint32 seed = 0) const;
   // --- the Hardware look (Hardware.cpp) ---
-  bool worn() const { return faceplate == "worn"; }  // worn paint: chips, grime, rust; worn screws
-  bool hwKeys() const { return buttons == "hw" || buttons == "hw2"; }
+  bool worn() const { return faceplate == "worn" || faceplate == "crusty"; }  // worn paint: chips, grime, rust; worn screws
+  bool garage() const { return faceplate == "crusty"; }  // Garage Sale Find: rust, splatter, dust, patched panels, tape labels
+  void drawCrust(juce::Graphics& g, juce::Rectangle<float> r, juce::uint32 seed) const;
+  void drawMismatchedFader(juce::Graphics& g, juce::Rectangle<float> cap, juce::uint32 seed) const;  // some missing their cap
+  // A square illuminated rocker (tinted plastic, glows when on). Returns the lower half (for the legend).
+  juce::Rectangle<float> drawLitRocker(juce::Graphics& g, juce::Rectangle<float> r, float tilt, juce::Colour col, float lit, bool hover,
+                                       juce::uint32 seed) const;
+  bool hwKeys() const { return buttons == "hw" || buttons == "hw2" || buttons == "gs"; }
+  bool gsKeys() const { return buttons == "gs"; }  // Garage: odd keys, lit rockers
   bool hwDark() const { return buttons == "hw2"; }  // Hardware II: dark keys with lit legends, bat-handle toggles
   // Worn fader cap, its own for each `seed` (shade, paint wear, chips, sometimes crooked), and the slot it runs in.
-  void drawWornFader(juce::Graphics& g, juce::Rectangle<float> cap, juce::uint32 seed) const;
+  void drawWornFader(juce::Graphics& g, juce::Rectangle<float> cap, juce::uint32 seed, int material = 0) const;  // 0 black, 1 cream, 2 aluminium
   void drawFaderSlot(juce::Graphics& g, juce::Rectangle<float> slot) const;
   // Hardware II's strip switch: legend on the left, a jewel lamp over a chrome bat toggle (`pos` 0 up .. 1 down).
   // Returns the legend's place.
@@ -120,7 +127,8 @@ class Theme : public juce::ChangeBroadcaster {
   // Knob cap in the chosen material (Chrome, Bakelite, Ivory, Gold, Knurled, Skirted, Soft touch), with a soft contact
   // shadow, edge bevel and a fixed highlight from above-left.
   // `angle`: where the knob points (radians, 0 = up); knobs with a shape (Fluted) turn with it.
-  void drawKnobCap(juce::Graphics& g, juce::Rectangle<float> cap, float angle = 0.f) const;
+  // `seed`: which knob (Mismatched knobs). True when the knob drew its own pointer (or has none): the caller skips its own.
+  bool drawKnobCap(juce::Graphics& g, juce::Rectangle<float> cap, float angle = 0.f, juce::uint32 seed = 0) const;
   juce::Colour knobPointer() const;  // pointer line on small knobs (dark on Ivory / Gold)
   void drawFaderCap(juce::Graphics& g, juce::Rectangle<float> cap, juce::uint32 seed = 0) const;
   // Console push button: a dark bezel with a cap of coloured translucent plastic. Off: the cap's colour, unlit;
@@ -146,6 +154,7 @@ class Theme : public juce::ChangeBroadcaster {
  private:
   const juce::Image& texture() const;  // faceplate texture tile for the current faceplate / panel
   mutable juce::Image tile_, grimeTile_;
+  mutable juce::String tileFor_;  // the faceplate + panel the tile was made for
   // Painted panels, by size / kind / seed / pixel scale: painted once, then copied (meters repaint parts of them often).
   mutable std::unordered_map<juce::uint64, juce::Image> brushCache_;
   void paintBrush(juce::Graphics& g, juce::Rectangle<float> r, bool bus, juce::uint32 seed) const;

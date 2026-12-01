@@ -24,6 +24,7 @@ void Lcd::paint(juce::Graphics& g) {
 // ---------------- NamePlate ----------------
 void NamePlate::paint(juce::Graphics& g) {
   auto r = getLocalBounds().toFloat();
+  if (T().garage()) { drawTapeLabel(g, r, name_.toUpperCase(), seed, (float)leftInset); return; }
   g.setGradientFill(juce::ColourGradient(Theme::cream().brighter(0.08f), 0.f, r.getY(), Theme::cream().darker(0.12f), 0.f, r.getBottom(), false));
   g.fillRoundedRectangle(r, T().rad(3.f));
   g.setColour(juce::Colours::white.withAlpha(0.5f)); g.drawHorizontalLine((int)r.getY(), r.getX() + 3.f, r.getRight() - 3.f);
@@ -106,6 +107,13 @@ void DragControl::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWhe
   setValue(v_ + (dy > 0 ? step : -step), true);
 }
 
+// Which knob a control gets in the Mismatched set: by what it controls (stays put when strips move or wrap).
+static juce::uint32 knobSeed(const DragControl& d) {
+  const auto& a = d.autoTarget;
+  if (!a.valid()) return wearSeed(d);
+  return (juce::uint32)(a.ch * 7919 + a.what * 131 + a.param * 17 + a.slot * 1009 + 5) * 2654435761u;
+}
+
 // ---------------- GainKnob ----------------
 void GainKnob::paint(juce::Graphics& g) {
   auto& t = T();
@@ -116,10 +124,11 @@ void GainKnob::paint(juce::Graphics& g) {
   const float ks = juce::jmin(32.f, r.getHeight() - 6.f);
   juce::Rectangle<float> k(r.getX() + 8.f, r.getCentreY() - ks / 2.f, ks, ks);
   const float ang = v_ / 24.f * 135.f * juce::MathConstants<float>::pi / 180.f;
-  t.drawKnobCap(g, k, ang);
-  juce::Line<float> ptr(0, -ks / 2.f + 3.f, 0, -ks / 2.f + 12.f);
-  ptr.applyTransform(juce::AffineTransform::rotation(ang).translated(k.getCentreX(), k.getCentreY()));
-  g.setColour(t.knobPointer()); g.drawLine(ptr, 2.f);
+  if (!t.drawKnobCap(g, k, ang, knobSeed(*this))) {
+    juce::Line<float> ptr(0, -ks / 2.f + 3.f, 0, -ks / 2.f + 12.f);
+    ptr.applyTransform(juce::AffineTransform::rotation(ang).translated(k.getCentreX(), k.getCentreY()));
+    g.setColour(t.knobPointer()); g.drawLine(ptr, 2.f);
+  }
   auto txt = r.withTrimmedLeft(ks + 14.f);
   g.setColour(Theme::dim()); g.setFont(Theme::spaced(Theme::uiFont(9.5f), 0.14f));
   g.drawText("GAIN", txt.removeFromTop(txt.getHeight() * 0.48f), juce::Justification::centredBottom);
@@ -138,7 +147,7 @@ void PanSlider::paint(juce::Graphics& g) {
   g.setColour(juce::Colour(0x12ffffff)); g.drawRoundedRectangle(track, 2.f, 1.f);
   const float x = juce::jmap(v_, -1.f, 1.f, r.getX() + 7.5f, r.getRight() - 7.5f);
   juce::Rectangle<float> th(x - 7.5f, cy - 7.5f, 15.f, 15.f);
-  if (t.knobs == "fluted" || t.knobs == "fin") {  // a black bakelite slider knob with a painted line
+  if (t.knobs == "fluted" || t.knobs == "fin" || t.knobs == "mixed") {  // a black bakelite slider knob with a painted line
     const auto kb = th.withSizeKeepingCentre(11.f, 16.f);
     g.setColour(juce::Colours::black.withAlpha(0.6f)); g.fillRoundedRectangle(kb.translated(0.8f, 2.f), 2.5f);
     juce::ColourGradient cg(juce::Colour(0xff3a3a3d), kb.getX(), 0.f, juce::Colour(0xff0a0a0b), kb.getRight(), 0.f, false);
@@ -244,7 +253,7 @@ void FaderBlock::paint(juce::Graphics& g) {
   }
   // fader track and fill
   const float fx = a.getX() + kScaleW + kGap, cx = fx + kFaderW / 2.f, y = yOf(v_);
-  if (t.faders == "worn") t.drawFaderSlot(g, juce::Rectangle<float>(cx - 3.f, a.getY(), 6.f, H));  // a real slot, no lit fill
+  if (t.faders == "worn" || t.faders == "mixed") t.drawFaderSlot(g, juce::Rectangle<float>(cx - 3.f, a.getY(), 6.f, H));  // a real slot, no lit fill
   else {
     g.setColour(juce::Colour(0xff050505)); g.fillRect(cx - 2.5f, a.getY(), 5.f, H);
     juce::Rectangle<float> fill(cx - 2.5f, y, 5.f, a.getBottom() - y);
@@ -336,12 +345,12 @@ void PluginKnob::paint(juce::Graphics& g) {
   }
   // chrome cap
   auto cap = k.reduced(8.f);
-  t.drawKnobCap(g, cap, a0 + span * v);
-  // pointer
-  juce::Path p; p.addRoundedRectangle(-2.f, -D / 2.f + 10.f, 4.f, 11.f, 2.f);
-  p.applyTransform(juce::AffineTransform::rotation(a0 + span * v).translated(c.x, c.y));
-  if (t.glow > 0.f) { g.setColour(t.am().withAlpha(t.glowAlpha(0.35f))); g.strokePath(p, juce::PathStrokeType(3.f)); }
-  g.setColour(t.am()); g.fillPath(p);
+  if (!t.drawKnobCap(g, cap, a0 + span * v, knobSeed(*this))) {  // pointer
+    juce::Path p; p.addRoundedRectangle(-2.f, -D / 2.f + 10.f, 4.f, 11.f, 2.f);
+    p.applyTransform(juce::AffineTransform::rotation(a0 + span * v).translated(c.x, c.y));
+    if (t.glow > 0.f) { g.setColour(t.am().withAlpha(t.glowAlpha(0.35f))); g.strokePath(p, juce::PathStrokeType(3.f)); }
+    g.setColour(t.am()); g.fillPath(p);
+  }
   // texts
   auto tr = r.withTop(k.getBottom() + 3.f);
   g.setColour(Theme::dim()); g.setFont(Theme::spaced(Theme::uiFont(10.f), 0.06f));
@@ -356,6 +365,7 @@ void VuMeter::paint(juce::Graphics& g) {
   auto b = getLocalBounds().toFloat();
   if (t.vuFace == "dial") { paintDialVu(g, b, word_, lv_); return; }
   if (t.vuFace == "lamp") { paintLampVu(g, b, word_, lv_); return; }
+  if (t.vuFace == "salvage") { paintSalvagedVu(g, b, word_, lv_); return; }
   const float s = juce::jmin(b.getWidth() / 120.f, b.getHeight() / 70.f);
   const float ox = b.getX() + (b.getWidth() - 120.f * s) / 2.f, oy = b.getY() + (b.getHeight() - 70.f * s) / 2.f;
   auto P = [&](float x, float y) { return juce::Point<float>(ox + x * s, oy + y * s); };

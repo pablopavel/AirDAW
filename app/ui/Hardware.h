@@ -44,4 +44,16 @@ void paintDialVu(juce::Graphics&, juce::Rectangle<float> bounds, const juce::Str
 void drawFinKnob(juce::Graphics&, juce::Rectangle<float> k, float angle);
 void paintLampVu(juce::Graphics&, juce::Rectangle<float> bounds, const juce::String& word, float lv);
 
+// --- Garage Sale Find
+float hash01(juce::uint32 seed);  // 0..1, well mixed
+void drawGarageScrew(juce::Graphics&, juce::Point<float> c);  // some missing (a rusty hole), some green with verdigris
+// A knob from the junk drawer, picked by `seed`: fluted, fin, chrome-skirted, chicken head, or gone (the bare shaft).
+// True when it drew its own pointer (the caller draws none).
+bool drawMismatchedKnob(juce::Graphics&, juce::Rectangle<float> k, float angle, juce::uint32 seed);
+void paintSalvagedVu(juce::Graphics&, juce::Rectangle<float> bounds, const juce::String& word, float lv);  // mismatched pair, dusty, cracked
+void drawTapeLabel(juce::Graphics&, juce::Rectangle<float> r, const juce::String& text, juce::uint32 seed, float leftInset);  // masking tape + marker
+void drawDeadAirSticker(juce::Graphics&, juce::Point<float> c, float radius);  // a faded, half-torn tour sticker
+void drawPriceSticker(juce::Graphics&, juce::Point<float> c, float radius);    // the garage sale's $5 dot
+void drawCobweb(juce::Graphics&, juce::Point<float> corner, float size, bool rightCorner);
+
 }  // namespace ui

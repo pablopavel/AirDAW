@@ -57,6 +57,7 @@ void MonitorButton::paintButton(juce::Graphics& g, bool over, bool down) {
 Strip::Strip(AppCtx& ctx, int id) : ctx_(ctx), id_(id) {
   setOpaque(true);  // it paints all of itself: a meter repaint inside it stops here
   fader_.seed = (juce::uint32)(id + 7) * 2246822519u;
+  plate_.seed = (juce::uint32)(id + 3) * 3266489917u;
   // a click on the name does nothing by itself: drag it to move the strip, double-click to rename (Inserts opens the chain)
   plate_.onRename = [this](const juce::String& n) { if (auto* e = ctx_.engine()) if (auto* c = channelOf(*e, id_)) c->name = n.toStdString(); };
   plate_.onMenu = [this] {  // right-click the name: rename, inserts, and (tracks) duplicate / remove
@@ -319,6 +320,7 @@ void Strip::resized() {
 MasterStrip::MasterStrip(AppCtx& ctx) : ctx_(ctx) {
   setOpaque(true);
   fader_.seed = 0x6d2b79f5u;
+  plate_.seed = 0x1b873593u;
   plate_.setName2("Master"); plate_.setRenamable(false);
   addAndMakeVisible(plate_);
   ins_.summary = true; ins_.channelId = kMasterId;

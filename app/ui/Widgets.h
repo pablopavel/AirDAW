@@ -25,6 +25,7 @@ class NamePlate : public juce::Component {
  public:
   void setName2(const juce::String& n) { if (n != name_) { name_ = n; repaint(); } }
   void setRenamable(bool r) { renamable_ = r; }
+  juce::uint32 seed = 0;  // Garage Sale Find: which bit of masking tape
   int leftInset = 0;  // kept clear of the name (a close button sits there)
   std::function<void()> onClick;
   std::function<void()> onMenu;  // right-click

@@ -332,6 +332,7 @@ void Deck::showClickMenu() {
 void Deck::paintOverChildren(juce::Graphics& g) {
   auto& t = T();
   if (t.screws) { t.drawScrew(g, {11.f, 11.f}); t.drawScrew(g, {(float)getWidth() - 11.f, 11.f}); }  // mockup body.scr #deck
+  if (t.garage()) drawCobweb(g, {0.f, 0.f}, 46.f, false);
   if (!pluginsBadge_ || !plugins_.isVisible()) return;  // amber dot on Plugins when an update is available (mockup #upd)
   const auto b = plugins_.getBounds().toFloat();
   juce::Rectangle<float> d(b.getRight() - 14.f, b.getCentreY() - 4.f, 8.f, 8.f);
@@ -413,6 +414,11 @@ void Deck::paint(juce::Graphics& g) {
   t.drawGlowText(g, "DAW", top.withTrimmedLeft(airW), juce::Justification::bottomLeft, t.am(), 1.2f);
   g.setColour(Theme::dim()); g.setFont(Theme::spaced(Theme::uiFont(11.f), 0.16f));
   g.drawFittedText("Airwindows Preferred Recording", lg.withTrimmedTop(3.f).toNearestInt(), juce::Justification::topLeft, 1, 0.8f);
+  if (t.garage()) {  // a tour sticker half torn off in the gap after the transport, and the garage sale's price
+    const float l0 = lg.getRight() + 8.f, gap = (float)pos_.getX() - l0;  // between the logo and the position display
+    if (gap > 50.f) drawDeadAirSticker(g, {l0 + gap * 0.5f, (float)getHeight() * 0.52f}, juce::jmin(gap * 0.42f, (float)getHeight() * 0.38f));
+    if ((float)tap_.getX() - (float)keys_.getRight() > 30.f) drawPriceSticker(g, {(float)keys_.getRight() + 16.f, (float)keys_.getBottom() - 16.f}, 12.f);
+  }
 }
 
 static constexpr int kKeysW = TransportKeys::kNum * TransportKeys::kKeyW + (TransportKeys::kNum - 1) * TransportKeys::kGap + 60;

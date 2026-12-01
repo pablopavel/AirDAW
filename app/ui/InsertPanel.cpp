@@ -1120,10 +1120,11 @@ void MixKnob::paint(juce::Graphics& g) {
   const float ks = juce::jmin(30.f, r.getHeight() - 6.f);
   juce::Rectangle<float> k(r.getX() + 2.f, r.getCentreY() - ks / 2.f, ks, ks);
   const float ang = (v_ / 100.f - 0.5f) * 1.5f * juce::MathConstants<float>::pi;
-  t.drawKnobCap(g, k, ang);
-  juce::Line<float> ptr(0, -ks / 2.f + 3.f, 0, -ks / 2.f + 11.f);
-  ptr.applyTransform(juce::AffineTransform::rotation(ang).translated(k.getCentreX(), k.getCentreY()));
-  g.setColour(t.knobPointer()); g.drawLine(ptr, 2.f);
+  if (!t.drawKnobCap(g, k, ang, (juce::uint32)(autoTarget.ch * 7919 + 4242) * 2654435761u)) {
+    juce::Line<float> ptr(0, -ks / 2.f + 3.f, 0, -ks / 2.f + 11.f);
+    ptr.applyTransform(juce::AffineTransform::rotation(ang).translated(k.getCentreX(), k.getCentreY()));
+    g.setColour(t.knobPointer()); g.drawLine(ptr, 2.f);
+  }
   auto txt = r.withTrimmedLeft(ks + 10.f);
   g.setColour(Theme::dim()); g.setFont(Theme::spaced(Theme::uiFont(9.5f), 0.14f));
   g.drawText("CHAIN MIX", txt.removeFromTop(txt.getHeight() * 0.48f), juce::Justification::bottomLeft);

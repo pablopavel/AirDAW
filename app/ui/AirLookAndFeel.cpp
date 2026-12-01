@@ -86,6 +86,11 @@ static juce::Colour hwCap(const juce::Button& b, bool& neutral) {
   neutral = false;
   if (pr.contains("cap")) { const juce::int64 v = pr["cap"]; if (v != 0) return juce::Colour((juce::uint32)v); }
   const auto kind = pr["kind"].toString();
+  if (T().gsKeys()) {  // the junk drawer's lit rockers: red, orange, green, yellow
+    if (kind == "m" || kind == "t") return juce::Colour(kind == "m" ? 0xffe8892a : 0xffd9b632);
+    if (kind == "s" || kind == "mon") return juce::Colour(0xff2fa065);
+    if (kind == "r") return juce::Colour(0xffd8302a);
+  }
   if (kind == "m") return juce::Colour(0xffe39a2e);
   if (kind == "s") return juce::Colour(0xff2f7fc6);
   if (kind == "r") return juce::Colour(0xffd0262c);
@@ -144,7 +149,7 @@ juce::Colour AirLookAndFeel::legendColour(juce::Button& b, bool down) {
     col = b.getToggleState() ? cap.interpolatedWith(juce::Colours::white, 0.35f) : Theme::dim();
   } else if (hwLook()) {
     bool neutral; const auto cap = hwCap(b, neutral);
-    if (hwRocker(b)) col = T().hwDark() ? juce::Colour(0xffd9d3c3) : juce::Colour(0xff2a2419);  // printed on the panel / ink on cream
+    if (hwRocker(b)) col = T().gsKeys() ? juce::Colour(0xfff3ede0) : T().hwDark() ? juce::Colour(0xffd9d3c3) : juce::Colour(0xff2a2419);  // printed white / on the panel / ink on cream
     else if (neutral && T().hwDark()) col = juce::Colour(0xffe0dacb).interpolatedWith(T().am().brighter(0.35f), hwLampOf(b, consoleLit(b, down)));  // lit legend
     else if (neutral) col = juce::Colour(0xff2a2419);
     else {
@@ -184,7 +189,8 @@ void AirLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& b, co
   if (hwLook()) {  // keys travel when pressed, rockers tip over, lamps warm up and fade
     bool neutral; const auto cap = hwCap(b, neutral);
     if (hwRocker(b)) {
-      if (T().hwDark()) T().drawBatToggle(g, b.getLocalBounds().toFloat(), hwTilt(b), neutral ? T().am() : cap, hwLampOf(b, b.getToggleState()), over && b.isEnabled(), wearSeed(b));
+      if (T().gsKeys()) T().drawLitRocker(g, hwRockerRect(b), hwTilt(b), neutral ? T().am() : cap, hwLampOf(b, b.getToggleState()), over && b.isEnabled(), wearSeed(b));
+      else if (T().hwDark()) T().drawBatToggle(g, b.getLocalBounds().toFloat(), hwTilt(b), neutral ? T().am() : cap, hwLampOf(b, b.getToggleState()), over && b.isEnabled(), wearSeed(b));
       else T().drawRocker(g, hwRockerRect(b), hwTilt(b), neutral ? T().am() : cap, hwLampOf(b, b.getToggleState()), over && b.isEnabled(), wearSeed(b));
       return;
     }

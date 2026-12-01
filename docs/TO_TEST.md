@@ -50,6 +50,7 @@ newer (the workflow checks every Monday).
 - [ ] Its parts can be mixed with other looks from Surfaces / Hardware: Worn paint, Warm grey, Hardware buttons, Fluted knobs, Worn faders, Dial VU.
 - [ ] Worn faders: each strip's cap is different (shade, how much of the white line is left, chips, scratches), now and then one sits crooked; they run in a real slot (no lit fill), and dragging one still works normally.
 - [ ] Hardware II (Classics > Hardware II): navy worn enamel, black knobs with an oxblood fin pointer, dark keys whose legends light amber, chrome bat-handle toggles for M / S / monitor / T / R that flip over with a jewel lamp above each, a lamp-lit cream VU in Listen mode; switching between Hardware and Hardware II changes all of it.
+- [ ] Garage Sale Find (Classics > Garage Sale Find): rust blooming from the edges, white paint splatter, dust, the odd hand-brushed teal replacement panel, masking-tape name labels in marker, mismatched knobs (one now and then just a bare shaft that still turns) and mismatched fader caps (one now and then missing: the bare tab still drags), lit red / orange / green / yellow rockers, odd-coloured keys, a dial + lamp-lit VU pair behind dusty glass (one cracked), a half-torn tour sticker and a $5 price dot on the deck, a cobweb in the corner, missing / green screws; nothing changes from one launch to the next.
 - [ ] Speed: AirDAW feels as light as before the Hardware look (idle, playing, dragging faders, Listen mode), in every look.
 
 ## MIDI tracks (the mixer's column: + MIDI)

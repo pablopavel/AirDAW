@@ -35,6 +35,7 @@ const std::pair<const char*, const char*> kPresets[] = {
     {"e90", "hue=215 ws=ebony gr=satin fp=crinkle ww=thin panel=std tint=navy mat=chrome knob=bake fd=black vu=white lcd=cyan font=industrial"},
     {"e00", "hue=200 glow=1.6 ws=ebony gr=satin fp=glass rd=round ww=thin mat=chrome fd=black vu=white lcd=white"},
     {"hardware", "hue=24 glow=0.6 fp=worn rd=normal panel=std tint=sony mat=rack knob=fluted fd=worn vu=dial lcd=red font=grotesque scr=1 btn=hw"},
+    {"garage", "hue=20 glow=0.7 fp=crusty rd=normal panel=std tint=junk wood=1 mat=wood ws=oak gr=plank ww=normal knob=mixed fd=mixed vu=salvage lcd=green font=typewriter scr=1 btn=gs"},
     {"hardware2", "hue=30 glow=0.9 fp=worn rd=normal panel=std tint=navy mat=rack knob=fin fd=worn vu=lamp lcd=accent font=geometric scr=1 btn=hw2"},
 };
 std::vector<std::pair<juce::String, juce::String>> presetPairs(const juce::String& id) {
@@ -71,7 +72,7 @@ void Theme::setOption(const juce::String& key, const juce::String& v) {
 
 void Theme::applyPreset(const juce::String& id) {
   for (auto& [k, v] : presetPairs(id)) setOption(k, v);
-  if (id != "hardware" && id != "hardware2" && hwKeys()) buttons = "classic";  // leaving the Hardware looks: their keys go with them
+  if (id != "hardware" && id != "hardware2" && id != "garage" && hwKeys()) buttons = "classic";  // leaving the Hardware looks: their keys go with them
 }
 
 bool Theme::presetActive(const juce::String& id) const {
@@ -138,9 +139,9 @@ static const juce::uint32* tintColours(const juce::String& t) {
   static const juce::uint32 slate[4] = {0xff2a3038, 0xff1a1f26, 0xff10141a, 0xff0a0d12}, hammer[4] = {0xff2f3a35, 0xff1d2622, 0xff101613, 0xff0a0f0c},
                             olive[4] = {0xff3a3a28, 0xff25251a, 0xff14140d, 0xff0b0b07}, oxblood[4] = {0xff3d2428, 0xff26151a, 0xff150b0e, 0xff0c0608},
                             navy[4] = {0xff222c42, 0xff151c2e, 0xff0b101c, 0xff070a12}, bronze[4] = {0xff3a2e22, 0xff241b13, 0xff130e09, 0xff0a0705},
-                            sony[4] = {0xff4b4a46, 0xff373633, 0xff1d1c1a, 0xff100f0e};
+                            sony[4] = {0xff4b4a46, 0xff373633, 0xff1d1c1a, 0xff100f0e}, junk[4] = {0xff2e2c29, 0xff201f1c, 0xff121110, 0xff0a0908};
   if (t == "slate") return slate; if (t == "hammer") return hammer; if (t == "olive") return olive;
-  if (t == "oxblood") return oxblood; if (t == "navy") return navy; if (t == "bronze") return bronze; if (t == "sony") return sony;
+  if (t == "oxblood") return oxblood; if (t == "navy") return navy; if (t == "bronze") return bronze; if (t == "sony") return sony; if (t == "junk") return junk;
   return nullptr;
 }
 static juce::Colour pal(const Theme& t, int i) {
@@ -186,10 +187,11 @@ int Theme::railH() const { return !trim ? 0 : trimWidth == "thin" ? 8 : trimWidt
 // ---------------------------------------------------------------- faceplate
 // Texture tiles drawn once per faceplate (mockup body.fp-* backgrounds), laid over the palette gradient.
 const juce::Image& Theme::texture() const {
+  if (tileFor_ != faceplate + panel) { tile_ = {}; tileFor_ = faceplate + panel; }  // the look changed (also without changed())
   if (tile_.isValid() || faceplate == "matte" || faceplate == "glass") return tile_;
   auto make = [](int w, int h) { return juce::Image(juce::Image::ARGB, w, h, true); };
   juce::Random rng(42);
-  if (faceplate == "worn") { tile_ = makeWornTile(); return tile_; }
+  if (faceplate == "worn" || faceplate == "crusty") { tile_ = makeWornTile(); return tile_; }
   if (faceplate == "ribbed") {
     tile_ = make(5, 4); juce::Graphics g(tile_);
     g.setColour(juce::Colour(0x50000000)); g.fillRect(0, 0, 1, 4);
@@ -239,7 +241,8 @@ void Theme::drawBrush(juce::Graphics& g, juce::Rectangle<float> r, bool bus, juc
   const float sc = juce::jlimit(0.25f, 8.f, g.getInternalContext().getPhysicalPixelScaleFactor());
   const int pw = juce::jmax(1, juce::roundToInt((float)w * sc)), ph = juce::jmax(1, juce::roundToInt((float)h * sc));
   const juce::uint64 key = ((juce::uint64)(juce::uint32)pw << 44) ^ ((juce::uint64)(juce::uint32)ph << 24) ^ ((juce::uint64)seed << 1) ^ (bus ? 1u : 0u)
-                           ^ ((juce::uint64)(juce::uint32)w * 0x9E3779B97F4A7C15ull);
+                           ^ ((juce::uint64)(juce::uint32)w * 0x9E3779B97F4A7C15ull)
+                           ^ ((juce::uint64)(juce::uint32)(faceplate.hashCode() ^ tint.hashCode() * 31 ^ panel.hashCode() * 131) << 7);  // the look
   auto it = brushCache_.find(key);
   if (it == brushCache_.end()) {
     if (brushCache_.size() > 160) brushCache_.clear();  // sizes come and go (window resizes, dividers)
@@ -272,6 +275,7 @@ void Theme::paintBrush(juce::Graphics& g, juce::Rectangle<float> r, bool bus, ju
     g.fillRect(r);
   }
   if (worn()) drawWear(g, r, seed);
+  if (garage()) drawCrust(g, r, seed);
   g.setColour(juce::Colour(0x14ffffff)); g.fillRect(r.getX(), r.getY(), r.getWidth(), 1.f);
 }
 
@@ -401,6 +405,7 @@ void Theme::drawTrim(juce::Graphics& g, juce::Rectangle<int> ri, bool vertical, 
 }
 
 void Theme::drawScrew(juce::Graphics& g, juce::Point<float> c) const {
+  if (garage()) { drawGarageScrew(g, c); return; }
   if (worn()) { drawWornScrew(g, c); return; }
   juce::Rectangle<float> s(c.x - 5.f, c.y - 5.f, 10.f, 10.f);
   g.setColour(juce::Colour(0xcc000000)); g.fillEllipse(s.translated(0.f, 1.f));
@@ -412,7 +417,8 @@ void Theme::drawScrew(juce::Graphics& g, juce::Point<float> c) const {
 }
 
 // ---------------------------------------------------------------- knobs, fader caps
-void Theme::drawKnobCap(juce::Graphics& g, juce::Rectangle<float> k, float angle) const {
+bool Theme::drawKnobCap(juce::Graphics& g, juce::Rectangle<float> k, float angle, juce::uint32 seed) const {
+  if (knobs == "mixed") return drawMismatchedKnob(g, k, angle, seed);
   const auto c = k.getCentre();
   const float R = k.getWidth() / 2.f;
   // contact shadow: soft, below and to the right (the light is above-left)
@@ -422,8 +428,8 @@ void Theme::drawKnobCap(juce::Graphics& g, juce::Rectangle<float> k, float angle
     sg.addColour(0.7, juce::Colours::black.withAlpha(0.45f));
     g.setGradientFill(sg); g.fillEllipse(juce::Rectangle<float>(R * 2.5f, R * 2.5f).withCentre(sc));
   }
-  if (knobs == "fluted") { drawFlutedKnob(g, k, angle); return; }
-  if (knobs == "fin") { drawFinKnob(g, k, angle); return; }
+  if (knobs == "fluted") { drawFlutedKnob(g, k, angle); return false; }
+  if (knobs == "fin") { drawFinKnob(g, k, angle); return false; }
   auto radial = [&](juce::Rectangle<float> e, juce::uint32 a, juce::uint32 m, juce::uint32 z, double mid) {
     juce::ColourGradient cg(juce::Colour(a), e.getX() + e.getWidth() * 0.35f, e.getY() + e.getHeight() * 0.3f, juce::Colour(z), e.getRight(), e.getBottom(), true);
     cg.addColour(mid, juce::Colour(m));
@@ -498,6 +504,7 @@ void Theme::drawKnobCap(juce::Graphics& g, juce::Rectangle<float> k, float angle
     }
     specular(k, 0.28f, 0.3f); bevel(k, 0.45f, 0.6f);
   }
+  return false;
 }
 
 juce::Colour Theme::knobPointer() const {
@@ -506,12 +513,13 @@ juce::Colour Theme::knobPointer() const {
   if (knobs == "knurl") return juce::Colour(0xff151515);
   if (knobs == "soft") return am();
   if (knobs == "fluted") return juce::Colour(0xffe8e2cf);  // a painted white line
-  if (knobs == "fin") return juce::Colour(0xfff2ece0);     // along the fin's point
+  if (knobs == "fin" || knobs == "mixed") return juce::Colour(0xfff2ece0);  // along the fin's point / painted on
   return cream();
 }
 
 void Theme::drawFaderCap(juce::Graphics& g, juce::Rectangle<float> cap, juce::uint32 seed) const {
   if (faders == "worn") { drawWornFader(g, cap, seed); return; }
+  if (faders == "mixed") { drawMismatchedFader(g, cap, seed); return; }
   // soft shadow on the panel below the cap
   g.setGradientFill(juce::ColourGradient(juce::Colours::black.withAlpha(0.75f), cap.getCentreX(), cap.getBottom() - 4.f,
                                          juce::Colours::transparentBlack, cap.getCentreX(), cap.getBottom() + 9.f, false));
