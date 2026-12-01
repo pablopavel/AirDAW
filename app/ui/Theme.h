@@ -3,6 +3,7 @@
 // hue exactly like the mockup's mapHex(), so one accent recolours the whole UI uniformly.
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <unordered_map>
 
 namespace ui {
 
@@ -20,14 +21,14 @@ class Theme : public juce::ChangeBroadcaster {
                species = "walnut", grain = "fine", trimWidth = "normal";
   juce::String inserts = "rack";  // insert panel look: "cards" (the original) or "rack" (500-series modules)
   // Buttons: "console" (coloured console caps in a bezel), "toggle" (strip switches as bat-handle toggles), "classic"
-  // (the original flat keys).
+  // (the original flat keys), "hw" (Hardware: cream keys in black bezels, rocker switches with jewel lamps, animated).
   juce::String buttons = "classic";
   bool screws = true, trim = true, pixelShift = true;
 
   void load(juce::PropertiesFile& p);
   void save(juce::PropertiesFile& p) const;
   void resetLook();  // the Studio look (the default), 100% scale, pixel shift on, rack inserts, classic buttons
-  void changed() { tile_ = {}; sendChangeMessage(); }
+  void changed() { tile_ = {}; brushCache_.clear(); sendChangeMessage(); }
 
   // Generic option access for the Display panel. Keys: hue, glow, panel, fp, tint, rd, knob, fd, vu, lcd, font,
   // mat, ws, gr, ww, scr, wood, shift, ins, btn (booleans as "1" / "0").
@@ -72,7 +73,36 @@ class Theme : public juce::ChangeBroadcaster {
 
   // --- drawing helpers shared by all components ---
   // Faceplate (mockup .brush and the Faceplate option): palette gradient + texture.
-  void drawBrush(juce::Graphics& g, juce::Rectangle<float> r, bool bus = false) const;
+  void drawBrush(juce::Graphics& g, juce::Rectangle<float> r, bool bus = false, juce::uint32 seed = 0) const;
+  // --- the Hardware look (Hardware.cpp) ---
+  bool worn() const { return faceplate == "worn"; }  // worn paint: chips, grime, rust; worn screws
+  bool hwKeys() const { return buttons == "hw" || buttons == "hw2"; }
+  bool hwDark() const { return buttons == "hw2"; }  // Hardware II: dark keys with lit legends, bat-handle toggles
+  // Worn fader cap, its own for each `seed` (shade, paint wear, chips, sometimes crooked), and the slot it runs in.
+  void drawWornFader(juce::Graphics& g, juce::Rectangle<float> cap, juce::uint32 seed) const;
+  void drawFaderSlot(juce::Graphics& g, juce::Rectangle<float> slot) const;
+  // Hardware II's strip switch: legend on the left, a jewel lamp over a chrome bat toggle (`pos` 0 up .. 1 down).
+  // Returns the legend's place.
+  juce::Rectangle<float> drawBatToggle(juce::Graphics& g, juce::Rectangle<float> r, float pos, juce::Colour lamp, float lit, bool hover,
+                                       juce::uint32 seed) const;
+  static juce::Rectangle<float> batLegend(juce::Rectangle<float> r);
+  // Wear on a painted panel: rubbed edges, grime along the bottom, chips down to `bare` metal, scuffs, the odd rust.
+  void drawWear(juce::Graphics& g, juce::Rectangle<float> r, juce::uint32 seed, juce::Colour bare = juce::Colour(0xff6f6c66)) const;
+  // Dirt specks and a finger smudge over `r` (the caller clips).
+  void drawGrime(juce::Graphics& g, juce::Rectangle<float> r, juce::uint32 seed, float amount) const;
+  // A key in a black bezel: cream (`neutral`) or tinted translucent plastic; `lamp` 0..1 lights it from behind, `press`
+  // 0..1 is how far it has travelled. Returns the face (for the legend).
+  juce::Rectangle<float> drawHwKey(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour cap, bool neutral, float lamp, float press,
+                                   bool hover, bool enabled, juce::uint32 seed) const;
+  static juce::Rectangle<float> hwKeyFace(juce::Rectangle<float> r, float press);
+  // A cream rocker in a slot: `tilt` 0 (upper half out) .. 1 (lower half out), a lamp lens in the upper half. Returns
+  // the lower half (for the legend).
+  juce::Rectangle<float> drawRocker(juce::Graphics& g, juce::Rectangle<float> r, float tilt, juce::Colour lamp, float lit, bool hover,
+                                    juce::uint32 seed) const;
+  static juce::Rectangle<float> rockerFace(juce::Rectangle<float> r);
+  static float rockerSplit(juce::Rectangle<float> face, float tilt);
+  // A faceted jewel lamp in a chrome bezel (`lit` 0..1).
+  void drawJewel(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour c, float lit) const;
   // Soft glow around a rectangle in colour `col` (scaled by the Glow setting). It follows the shape's rounded corners
   // (`corner` < 0: the Corners setting's small radius) and fades out evenly, so no square halo shows round round things.
   void drawGlow(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour col, float radius, float alpha = 0.55f,
@@ -89,9 +119,10 @@ class Theme : public juce::ChangeBroadcaster {
   void drawScrew(juce::Graphics& g, juce::Point<float> centre) const;
   // Knob cap in the chosen material (Chrome, Bakelite, Ivory, Gold, Knurled, Skirted, Soft touch), with a soft contact
   // shadow, edge bevel and a fixed highlight from above-left.
-  void drawKnobCap(juce::Graphics& g, juce::Rectangle<float> cap) const;
+  // `angle`: where the knob points (radians, 0 = up); knobs with a shape (Fluted) turn with it.
+  void drawKnobCap(juce::Graphics& g, juce::Rectangle<float> cap, float angle = 0.f) const;
   juce::Colour knobPointer() const;  // pointer line on small knobs (dark on Ivory / Gold)
-  void drawFaderCap(juce::Graphics& g, juce::Rectangle<float> cap) const;
+  void drawFaderCap(juce::Graphics& g, juce::Rectangle<float> cap, juce::uint32 seed = 0) const;
   // Console push button: a dark bezel with a cap of coloured translucent plastic. Off: the cap's colour, unlit;
   // on: lit from behind. `pressed` sinks it. Returns the cap's face (for the legend).
   juce::Rectangle<float> drawConsoleButton(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour cap, bool on, bool pressed,
@@ -114,7 +145,10 @@ class Theme : public juce::ChangeBroadcaster {
 
  private:
   const juce::Image& texture() const;  // faceplate texture tile for the current faceplate / panel
-  mutable juce::Image tile_;
+  mutable juce::Image tile_, grimeTile_;
+  // Painted panels, by size / kind / seed / pixel scale: painted once, then copied (meters repaint parts of them often).
+  mutable std::unordered_map<juce::uint64, juce::Image> brushCache_;
+  void paintBrush(juce::Graphics& g, juce::Rectangle<float> r, bool bus, juce::uint32 seed) const;
 };
 
 inline Theme& T() { return Theme::get(); }

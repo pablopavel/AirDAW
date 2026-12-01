@@ -112,6 +112,7 @@ class MainComponent : public juce::Component, public juce::DragAndDropContainer,
   void removeMidiTrack(int m);
   void updateMidiTargets();                  // which MIDI tracks hear the MIDI input
   uint32_t midiTargets_ = 0;
+  int quietTicks_ = 0;  // tool updates in a row with silence (the tools slow down)
   double recordGrid() const;                 // the drum window's grid for recording (0: off)
   int drumBpb_ = -1;  // the time signature the drum patterns were laid out with
   juce::String sysError_;

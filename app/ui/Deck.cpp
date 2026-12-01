@@ -1,6 +1,7 @@
 #include "Deck.h"
 #include "AirLookAndFeel.h"
 #include "FullScreen.h"
+#include "Hardware.h"
 
 namespace ui {
 
@@ -13,8 +14,54 @@ juce::Rectangle<float> TransportKeys::keyRect(int k) const {
   return {x0 + k * (float)(kKeyW + kGap), 9.f, (float)kKeyW, (float)kKeyH};
 }
 
+void TransportKeys::paintHardware(juce::Graphics& g) {
+  auto& t = T();
+  // the transport's own sub-panel, darker paint, worn like the rest
+  const auto well = wellRect();
+  g.setColour(juce::Colours::black.withAlpha(0.55f)); g.fillRoundedRectangle(well.translated(0.f, 1.f), t.rad(4.f));
+  g.setGradientFill(juce::ColourGradient(juce::Colour(0xff2d2c2a), 0.f, well.getY(), juce::Colour(0xff222120), 0.f, well.getBottom(), false));
+  g.fillRoundedRectangle(well, t.rad(4.f));
+  t.drawWear(g, well, 4242u, juce::Colour(0xff77746c));
+  static const char* names[kNum] = {"RTZ", "PLAY", "STOP", "REC", "LOOP", "CLICK"};
+  for (int k = 0; k < kNum; ++k) {
+    const bool on = lit_[k], held = down_ == k;
+    // a latched key stays down a little; a held one all the way; the lamp behind it warms up and fades like a bulb
+    const float press = anim(*this, k, held ? 1.f : on ? 0.6f : 0.f, held ? 22.f : 60.f);
+    const float lamp = anim(*this, 10 + k, on ? 1.f : 0.f, on ? 45.f : 200.f);
+    const auto r = keyRect(k);
+    const auto capR = r.withTrimmedBottom(14.f);
+    const bool rec = k == Rec, stop = k == Stop;
+    const juce::Colour cap = rec ? juce::Colour(0xffd0262c) : stop ? juce::Colour(0xff2f7fc6) : juce::Colour(0xffffc970);
+    const auto face = t.drawHwKey(g, capR, cap, !(rec || stop), lamp, press, false, true, 9001u + (juce::uint32)k * 7919u);
+    const auto c = face.getCentre();
+    if (rec) {  // a white dot on the red key
+      g.setColour(juce::Colours::white.withAlpha(0.92f)); g.fillEllipse(juce::Rectangle<float>(13.f, 13.f).withCentre(c));
+    } else {
+      juce::Path p;
+      switch (k) {
+        case Rtz: p.addRectangle(c.x - 11, c.y - 8, 3, 16); p.addTriangle(c.x - 8, c.y, c.x + 1, c.y - 8, c.x + 1, c.y + 8);
+                  p.addTriangle(c.x + 1, c.y, c.x + 10, c.y - 8, c.x + 10, c.y + 8); break;
+        case Play: p.addTriangle(c.x - 7, c.y - 10, c.x - 7, c.y + 10, c.x + 10, c.y); break;
+        case Stop: p.addRectangle(c.x - 8, c.y - 8, 16.f, 16.f); break;
+        case Loop: p = loopSymbol(c); break;
+        case Click: p = clickSymbol(c); break;
+        default: break;
+      }
+      p.applyTransform(juce::AffineTransform::scale(0.72f, 0.72f, c.x, c.y));
+      g.setColour(stop ? juce::Colours::white.withAlpha(0.9f)
+                  : t.hwDark() ? juce::Colour(0xffe0dacb).interpolatedWith(t.am().brighter(0.35f), lamp)  // a lit legend on a dark key
+                               : juce::Colour(0xff2a2419).withAlpha(0.88f));
+      g.fillPath(p);
+    }
+    g.setColour(juce::Colour(0xffe6e0d0).withAlpha(0.85f));
+    g.setFont(Theme::spaced(Theme::uiFont(9.5f, true), 0.14f));
+    g.drawText(names[k], r.withTop(capR.getBottom()).withTrimmedTop(1.f), juce::Justification::centred, false);
+  }
+}
+
 void TransportKeys::paint(juce::Graphics& g) {
   auto& t = T();
+  if (t.hwKeys()) { paintHardware(g); return; }
   // recessed well
   auto well = wellRect();
   g.setGradientFill(juce::ColourGradient(juce::Colour(0xff040404), 0, well.getY(), juce::Colour(0xff0f0f11), 0, well.getBottom(), false));
@@ -220,6 +267,7 @@ void IconKey::paintButton(juce::Graphics& g, bool over, bool down) {
 
 // ---------------- Deck ----------------
 Deck::Deck(AppCtx& ctx) : ctx_(ctx) {
+  setOpaque(true);
   for (auto* c : std::initializer_list<juce::Component*>{&pos_, &rate_, &lat_, &dsp_, &keys_}) addAndMakeVisible(c);
   keys_.onKey = [this](TransportKeys::Key k) { if (onTransport) onTransport(k); };
   buttons_ = {&tap_, &listen_, &midi_, &plugins_, &projectBtn, &metersBtn, &displayBtn, &full_};

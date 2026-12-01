@@ -55,6 +55,8 @@ void MonitorButton::paintButton(juce::Graphics& g, bool over, bool down) {
 
 // ---------------- Strip ----------------
 Strip::Strip(AppCtx& ctx, int id) : ctx_(ctx), id_(id) {
+  setOpaque(true);  // it paints all of itself: a meter repaint inside it stops here
+  fader_.seed = (juce::uint32)(id + 7) * 2246822519u;
   // a click on the name does nothing by itself: drag it to move the strip, double-click to rename (Inserts opens the chain)
   plate_.onRename = [this](const juce::String& n) { if (auto* e = ctx_.engine()) if (auto* c = channelOf(*e, id_)) c->name = n.toStdString(); };
   plate_.onMenu = [this] {  // right-click the name: rename, inserts, and (tracks) duplicate / remove
@@ -83,6 +85,12 @@ Strip::Strip(AppCtx& ctx, int id) : ctx_(ctx), id_(id) {
   };
   plate_.setMouseCursor(juce::MouseCursor::DraggingHandCursor);
   addAndMakeVisible(plate_);
+  if (!isBus(id)) {  // the X on the name closes the track (it asks first when there is something to lose)
+    close_.setTooltip(isMidi(id) ? "Remove this MIDI track" : "Remove this track (asks first if it has recorded takes)");
+    close_.onClick = [this] { if (ctx_.closeTrack) ctx_.closeTrack(id_); };
+    plate_.leftInset = 14;
+    addAndMakeVisible(close_);
+  }
   for (auto* b : {&chn_, &in_, &route_, &m_, &s_, &t_, &r_}) { addAndMakeVisible(*b); b->getProperties().set("fontH", 11.0); }
   m_.getProperties().set("kind", "m"); s_.getProperties().set("kind", "s");
   t_.getProperties().set("kind", "t"); r_.getProperties().set("kind", "r"); mon_.getProperties().set("kind", "mon");
@@ -261,7 +269,7 @@ void Strip::sync() {
 }
 
 void Strip::paint(juce::Graphics& g) {
-  T().drawBrush(g, getLocalBounds().toFloat(), isBus(id_) || isMidi(id_));
+  T().drawBrush(g, getLocalBounds().toFloat(), isBus(id_) || isMidi(id_), (juce::uint32)(id_ + 1) * 2654435761u);
   g.setColour(juce::Colours::black); g.fillRect(getWidth() - 1, 0, 1, getHeight());
   g.setColour(juce::Colour(0x14ffffff)); g.fillRect(getWidth() - 2, 0, 1, getHeight());
 }
@@ -292,6 +300,7 @@ void Strip::resized() {
   const int gap = 5;
   auto take = [&](int h) { auto x = r.removeFromTop(h); r.removeFromTop(gap); return x; };
   plate_.setBounds(take(24));
+  close_.setBounds(plate_.getX() + 2, plate_.getY() + 2, 15, 15);
   auto row = take(26);
   if (isBus(id_) || isMidi(id_)) chn_.setBounds(row); else { chn_.setBounds(row.removeFromLeft(row.getWidth() / 2 + 6).reduced(1, 0)); in_.setBounds(row.reduced(1, 0)); }
   gain_.setBounds(take(40));
@@ -308,6 +317,8 @@ void Strip::resized() {
 
 // ---------------- MasterStrip ----------------
 MasterStrip::MasterStrip(AppCtx& ctx) : ctx_(ctx) {
+  setOpaque(true);
+  fader_.seed = 0x6d2b79f5u;
   plate_.setName2("Master"); plate_.setRenamable(false);
   addAndMakeVisible(plate_);
   ins_.summary = true; ins_.channelId = kMasterId;
@@ -334,7 +345,7 @@ void MasterStrip::sync() {
   if (!fader_.isMouseButtonDown()) fader_.setDb(m.gainDb.load());
   fader_.setMeter(pl, pr);
   // VU: RMS with ~300 ms ballistics; 0 VU = -18 dBFS RMS, scale -20..+3 VU.
-  auto vu = [](float rms) { const float db = rms > 0.f ? 20.f * std::log10(rms) + 18.f : -40.f; return juce::jlimit(0.f, 1.05f, (db + 20.f) / 23.f); };
+  auto vu = [](float rms) { const float db = rms > 0.f ? 20.f * std::log10(rms) + 18.f : -40.f; return juce::jlimit(-1.f, 1.05f, (db + 20.f) / 23.f); };  // below 0: under -20 VU (the dial VU's needle drops to rest)
   vuL += (vu(rl) - vuL) * 0.25f; vuR += (vu(rr) - vuR) * 0.25f;
   vuL_.setLevel(vuL); vuR_.setLevel(vuR);
   syncInserts(ctx_, *e, kMasterId, ins_);

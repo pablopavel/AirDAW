@@ -16,6 +16,7 @@ class Mixer : public juce::Component {
   void paint(juce::Graphics&) override;
   void paintOverChildren(juce::Graphics&) override;
   int tracksShown() const { return shown_; }
+  int tracksVisible() const { int n = 0; for (int t = 0; t < shown_; ++t) n += !removed_[(size_t)t]; return n; }  // not removed
   // Listen mode: only the master strip, larger readouts (mockup body.listen).
   void setListenMode(bool on) { listen_ = on; view_.setVisible(!on); master_.setListenLayout(on); resized(); }
   // Full screen mixer: the strips wrap into two rows (when there is height for them). The button on the master strip
@@ -62,8 +63,7 @@ class Mixer : public juce::Component {
   std::array<std::unique_ptr<Strip>, airdaw::kMidiTracks> midi_;  // MIDI tracks (after the audio tracks)
   std::array<bool, airdaw::kMidiTracks> midiShown_{};
   juce::TextButton addMidi_;
-  juce::TextButton add_, remove_;  // the Add track / Remove track column
-  void removeEmptyTrack();
+  juce::TextButton add_;  // the Add track / Add MIDI track column
   MasterStrip master_;
   int shown_ = 8;
   bool listen_ = false, twoRows_ = false;

@@ -11,6 +11,7 @@ void Mixer::restyle() {
 }
 
 Mixer::Mixer(AppCtx& ctx) : ctx_(ctx), master_(ctx) {
+  setOpaque(true);
   for (int m = 0; m < airdaw::kMidiTracks; ++m) { midi_[(size_t)m] = std::make_unique<Strip>(ctx, airdaw::kMidiBase + m); content_.addChildComponent(*midi_[(size_t)m]); }
   for (int i = 0; i < airdaw::kMaxTracks; ++i) { tracks_.push_back(std::make_unique<Strip>(ctx, i)); content_.addChildComponent(*tracks_.back()); }
   for (int b = 0; b < airdaw::kNumBuses; ++b) { buses_.push_back(std::make_unique<Strip>(ctx, 100 + b)); content_.addAndMakeVisible(*buses_.back()); }
@@ -29,10 +30,6 @@ Mixer::Mixer(AppCtx& ctx) : ctx_(ctx), master_(ctx) {
     if (shown_ < airdaw::kMaxTracks) { ++shown_; relayout(); }
   };
   content_.addAndMakeVisible(add_);
-  remove_.getProperties().set("kind", "flat");
-  remove_.setTooltip("Remove the highest-numbered track that has no recorded takes (its inserts and settings are cleared; Ctrl+Z undoes it)");
-  remove_.onClick = [this] { removeEmptyTrack(); };
-  content_.addAndMakeVisible(remove_);
   addMidi_.getProperties().set("kind", "flat");
   addMidi_.setTooltip("Add a MIDI track: a drum machine or an instrument (VST3), with its own piano roll");
   addMidi_.onClick = [this] {
@@ -90,7 +87,7 @@ void Mixer::relayout() {
     s.setVisible(show);
     if (show) { items.push_back({&s, Strip::kWidth, false}); ++visible; }
   }
-  // the Add track / Remove track column (a full strip wide in full screen, so the strips after it stay on the grid)
+  // the Add track / Add MIDI track column (a full strip wide in full screen, so the strips after it stay on the grid)
   int midiCount = 0;
   for (int m = 0; m < airdaw::kMidiTracks; ++m) {  // MIDI tracks after the audio tracks
     midi_[(size_t)m]->setVisible(midiShown_[(size_t)m]);
@@ -100,8 +97,6 @@ void Mixer::relayout() {
   addMidi_.setButtonText((two ? juce::String(juce::CharPointer_UTF8("\xef\xbc\x8b Add MIDI track\n")) : juce::String(juce::CharPointer_UTF8("\xef\xbc\x8b MIDI\n"))) + juce::String(midiCount) + "/" + juce::String(airdaw::kMidiTracks));
   add_.setEnabled(visible < airdaw::kMaxTracks);
   add_.setButtonText((two ? juce::String(juce::CharPointer_UTF8("\xef\xbc\x8b Add track\n")) : juce::String(juce::CharPointer_UTF8("\xef\xbc\x8b Track\n"))) + juce::String(visible) + "/24");
-  remove_.setButtonText(two ? juce::String(juce::CharPointer_UTF8("\xe2\x88\x92 Remove track")) : juce::String(juce::CharPointer_UTF8("\xe2\x88\x92\nRemove")));
-  remove_.setEnabled(visible > 1);
   items.push_back({&add_, two ? Strip::kWidth : 90, true});
   for (int b : busOrder_) items.push_back({buses_[(size_t)(b - 100)].get(), Strip::kWidth, false});
   const size_t firstRow = (items.size() + 1) / 2;  // two rows: the first half of the columns on top
@@ -109,12 +104,11 @@ void Mixer::relayout() {
   for (size_t i = 0; i < items.size(); ++i) {
     auto& it = items[i];
     if (two && i == firstRow) { widest = juce::jmax(widest, x); x = 0; y = h; }  // the second row
-    if (it.add) {  // Add track on top, Remove track under it
+    if (it.add) {  // Add track on top, Add MIDI track under it
       const auto col = juce::Rectangle<int>(x + 8, y + 8, it.w - 16, h - 16);
-      const int third = (col.getHeight() - 16) / 3;  // Add track, Add MIDI track, Remove track
-      add_.setBounds(col.withHeight(third));
-      addMidi_.setBounds(col.withTrimmedTop(third + 8).withHeight(third));
-      remove_.setBounds(col.withTrimmedTop(2 * third + 16));
+      const int half = (col.getHeight() - 8) / 2;
+      add_.setBounds(col.withHeight(half));
+      addMidi_.setBounds(col.withTrimmedTop(half + 8));
     } else it.c->setBounds(x, y, it.w, h);
     x += it.w;
   }
@@ -152,20 +146,6 @@ void Mixer::setRemovedTracks(const juce::var& list) {
   if (auto* a = list.getArray())
     for (auto& v : *a) { const int t = (int)v; if (t >= 0 && t < airdaw::kMaxTracks) removed_[(size_t)t] = true; }
   relayout();
-}
-
-// Remove track: the highest-numbered shown track that has no recorded takes (one always stays).
-void Mixer::removeEmptyTrack() {
-  auto* e = ctx_.engine(); if (!e) return;
-  int shownNow = 0; for (int t = 0; t < shown_; ++t) shownNow += !removed_[(size_t)t];
-  if (shownNow <= 1) { ctx_.note("The last track stays"); return; }
-  for (int t = shown_ - 1; t >= 0; --t)
-    if (!removed_[(size_t)t] && e->numTakes(t) == 0) {
-      if (e->transport().recording.load() && e->track(t).armed.load()) continue;  // never one that is recording
-      if (ctx_.clearTrack) ctx_.clearTrack(t);
-      return;
-    }
-  ctx_.note("Every track has recorded takes: remove one from its name's right-click menu instead");
 }
 
 int Mixer::claimMidi() {

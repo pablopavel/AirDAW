@@ -7,6 +7,7 @@ static constexpr int kBuckets = 600;
 static constexpr float kRulerH = 17.f;
 
 Overview::Overview(AppCtx& ctx) : ctx_(ctx) {
+  setOpaque(true);
   addAndMakeVisible(elapsed_); addAndMakeVisible(total_);
   elapsed_.setInterceptsMouseClicks(false, false); total_.setInterceptsMouseClicks(false, false);
 }
@@ -55,6 +56,8 @@ void Overview::rebuildWave(airdaw::Engine& e) {
   repaint();
 }
 
+static constexpr float kTrail = 240.f;  // the played wash behind the playhead (px)
+
 void Overview::sync() {
   auto* e = ctx_.engine(); if (!e) return;
   rebuildWave(*e);
@@ -67,8 +70,12 @@ void Overview::sync() {
   if (e->tempoMap() != mapKey_ || e->metronome().bpm.load() != bpmKey_ || e->metronome().beatsPerBar.load() != bpbKey_) {
     mapKey_ = e->tempoMap(); bpmKey_ = e->metronome().bpm.load(); bpbKey_ = e->metronome().beatsPerBar.load(); repaint();
   }
-  if (p != pos_ || li != loopIn_ || lo != loopOut_ || lon != loopOn_ || nk != notesKey_) {
+  if (li != loopIn_ || lo != loopOut_ || lon != loopOn_ || nk != notesKey_) {
     pos_ = p; loopIn_ = li; loopOut_ = lo; loopOn_ = lon; notesKey_ = nk; repaint();
+  } else if (p != pos_) {  // only the playhead moved: repaint the strip it moved across (not the whole overview)
+    const float x0 = xAt(pos_), x1 = xAt(p);
+    pos_ = p;
+    repaint(juce::Rectangle<float>(juce::jmin(x0, x1) - kTrail - 4.f, 0.f, std::abs(x1 - x0) + kTrail + 34.f, (float)getHeight()).getSmallestIntegerContainer());
   }
   elapsed_.setText(mmss(pos_ / sr_));
   total_.setText(mmss(len_ / sr_));
@@ -180,8 +187,9 @@ void Overview::paint(juce::Graphics& g) {
     g.drawText("NO TAKES YET  -  ARM A TRACK (R) AND PRESS REC", b, juce::Justification::centred);
   }
   // played region wash + playhead
-  g.setGradientFill(juce::ColourGradient(t.am().withAlpha(0.f), b.getX(), 0, t.am().withAlpha(0.08f), px, 0, false));
-  g.fillRect(b.withRight(px));
+  // (a trail of fixed length behind the playhead, so moving it only repaints a narrow strip)
+  g.setGradientFill(juce::ColourGradient(t.am().withAlpha(0.f), px - kTrail, 0, t.am().withAlpha(0.08f), px, 0, false));
+  g.fillRect(b.withRight(px).withLeft(juce::jmax(b.getX(), px - kTrail)));
   // Playhead glow: a bell-shaped band centred on the line (a drop shadow around a 2 px rectangle sat off to one side).
   if (t.glow > 0.f) {
     const float gw = 15.f * (0.6f + 0.4f * t.glow);

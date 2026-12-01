@@ -25,6 +25,7 @@ class NamePlate : public juce::Component {
  public:
   void setName2(const juce::String& n) { if (n != name_) { name_ = n; repaint(); } }
   void setRenamable(bool r) { renamable_ = r; }
+  int leftInset = 0;  // kept clear of the name (a close button sits there)
   std::function<void()> onClick;
   std::function<void()> onMenu;  // right-click
   std::function<void()> onDragOut;  // dragged (more than a few pixels): the strip starts moving
@@ -139,6 +140,7 @@ class FaderBlock : public DragControl {
   float db() const { return dbOf(v_); }
   void setMeter(float peakL, float peakR);  // linear peaks, called ~30x/s
   bool bigReadout = false;
+  juce::uint32 seed = 0;  // which worn cap it has (Worn faders: each strip its own)
   void paint(juce::Graphics&) override;
   void mouseDown(const juce::MouseEvent&) override;
   // Free corner at the bottom left, under the dB scale (where a strip puts its polarity button).
@@ -148,6 +150,8 @@ class FaderBlock : public DragControl {
  private:
   juce::Rectangle<float> trackArea() const;
   float mL_ = 0.f, mR_ = 0.f;
+  int topL_ = -1, topR_ = -1;  // where the ladders were last drawn (pixels): no repaint while they stay put
+  int ladderTop(float lvl) const;
 };
 
 // Large plugin knob with name and value text (mockup .kn / .knob).

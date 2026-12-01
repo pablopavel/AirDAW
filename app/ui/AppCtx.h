@@ -67,7 +67,7 @@ struct AppCtx {
   std::function<void(const juce::String&)> note;              // short message in the footer
   std::function<void(int channelId, int slot)> showInserts;   // open the insert panel (slot -1: just the chain)
   std::function<void(int track)> removeTrack;                 // asks, then clears the track and hides its strip
-  std::function<void(int track)> clearTrack;                  // clears the track and hides its strip (no question)
+  std::function<void(int id)> closeTrack;                     // a strip's X: a track (asks only if it has takes) or a MIDI track
   std::function<void(int track)> duplicateTrack;              // a copy (audio, inserts, settings) right after it
   std::function<void(int m)> showMidi;                        // MIDI track m's window: opens it, or closes it when open
   std::function<int()> openMidi;                              // the MIDI track whose window is open (-1: none)

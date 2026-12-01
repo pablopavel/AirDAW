@@ -2,6 +2,7 @@
 #include "PluginCatalog.h"
 #include "ui/FullScreen.h"
 #include "Vst3Insert.h"
+#include "ui/CategoryPicker.h"
 #include "airdaw/render.h"
 #include "airdaw/session.h"
 #include <map>
@@ -77,7 +78,14 @@ MainComponent::MainComponent(bool snapshotMode) : snapshotMode_(snapshotMode) {
     inserts_.show(ch, slot);
   };
   ctx_.removeTrack = [this](int t) { removeTrack(t); };
-  ctx_.clearTrack = [this](int t) { clearAndHideTrack(t); };
+  ctx_.closeTrack = [this](int id) {  // a strip's X
+    auto* e = bridge_.engine(); if (!e) return;
+    if (airdaw::isMidiId(id)) { removeMidiTrack(id - airdaw::kMidiBase); return; }
+    if (id < 0 || id >= airdaw::kMaxTracks) return;
+    if (mixer_.tracksVisible() <= 1) { note("The last track stays"); return; }
+    if (e->numTakes(id) > 0) removeTrack(id);  // recorded audio: ask first
+    else clearAndHideTrack(id);
+  };
   ctx_.duplicateTrack = [this](int t) { duplicateTrack(t); };
   mixer_.onFullToggle = [this] { mixer_.setFull(!mixer_.full()); resized(); };
   ctx_.showMidi = [this](int m) { showMidi(m); };
@@ -885,6 +893,8 @@ void MainComponent::collectTakes() {
 
 // ---------------------------------------------------------------- drum machine
 void setOwnerWindow(void* child, void* owner);  // Platform.cpp
+double cpuMsThisThread();                        // Platform.cpp
+double cpuMsProcess();
 
 double MainComponent::recordGrid() const {
   if (!props_->getBoolValue("drums.inputQuantise", true)) return 0.0;
@@ -1299,7 +1309,9 @@ void MainComponent::pumpAnalysis(airdaw::Engine& e) {
       ctx_.refLevels = {rl.momentary, rl.shortTerm, ref ? ref->lufs : -200.f, rl.truePeakNow};
       ctx_.refLive = refPlaying;
     }
-    hub_->refresh(); tools_.updateAll(*hub_);
+    // Silence, stopped, no reference playing: after 2 s the tools only update once a second (nothing moves anyway).
+    quietTicks_ = (!(mix.momentary > -80.f) && !tr.playing.load() && !refPlaying) ? quietTicks_ + 1 : 0;
+    if (quietTicks_ < 30 || tick_ % 30 == 0) { hub_->refresh(); tools_.updateAll(*hub_); }
   }
   // Reference level match: the reference's integrated loudness (measured when loaded) to the mix's.
   if (tick_ % 15 == 0)
@@ -1550,10 +1562,10 @@ void MainComponent::runScenario(const juce::String& nameIn) {
   e->track(0).route = 1; e->track(1).route = 2; e->track(0).trimDb = 6.f; e->track(3).pan = -0.4f; e->track(2).gainDb = -4.5f;
   e->track(1).mute = true; e->track(2).solo = true; e->track(0).armed = true; e->track(0).inputL = 0;
   if (name == "inserts") { inserts_.show(0, 0); inserts_.show(0, 1); }
-  if (name == "picker") {  // test hook: the plugin picker's list (opened like a click on it)
+  if (name == "picker" || name == "picker-vst") {  // test hook: the plugin picker's list (opened like a click on it; -vst: its last category)
     inserts_.show(0, 0);
     juce::Component::SafePointer<MainComponent> sp(this);
-    juce::Timer::callAfterDelay(400, [sp] {
+    juce::Timer::callAfterDelay(400, [sp, name] {
       if (!sp) return;
       std::function<juce::ComboBox*(juce::Component*)> find = [&](juce::Component* c) -> juce::ComboBox* {
         if (auto* b = dynamic_cast<juce::ComboBox*>(c)) if (b->getTextWhenNothingSelected().startsWith("Choose Airwindows")) return b;
@@ -1569,6 +1581,7 @@ void MainComponent::runScenario(const juce::String& nameIn) {
         }
         juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw-picker.txt").replaceWithText(out);
         box->getProperties().set("inline", true);
+        if (auto* cc = dynamic_cast<ui::CategoryCombo*>(box); cc && name == "picker-vst") cc->startGroup = (int)cc->groups.size() - 1;
         box->showPopup();
       }
     });
@@ -1904,16 +1917,29 @@ void MainComponent::runScenario(const juce::String& nameIn) {
       sp->snapHoldUntil_ = 0;
     });
   }
-  if (name == "perf") {  // test hook: the main timer's cost over 4 s, and the paint cost, to %TEMP%/airdaw-perf.txt
+  if (name.startsWith("perf")) {  // test hook: CPU use over 4 s (UI thread, whole process), the main timer's cost, a full paint
+    // variants: perf-hw (Hardware look), perf-listen (Listen mode), perf-nodock (no meter dock), perf-play (playing)
+    if (name.contains("-hw2")) { T().applyPreset("hardware2"); applyTheme(); }
+    else if (name.contains("-hw")) { T().applyPreset("hardware"); applyTheme(); }
+    if (name.contains("-listen")) setListen(true);
+    if (name.contains("-nodock")) { dockShown_ = false; resized(); }
+    if (name.contains("-play")) e->transport().playing = true;
     perfSum_ = perfMax_ = 0; perfN_ = 0;
-    snapHoldUntil_ = juce::Time::getMillisecondCounter() + 4500;
-    juce::Timer::callAfterDelay(4000, [this] {
+    snapHoldUntil_ = juce::Time::getMillisecondCounter() + 6500;
+    juce::Timer::callAfterDelay(1500, [this, name] {
+      const double ui0 = cpuMsThisThread(), pr0 = cpuMsProcess(), w0 = juce::Time::getMillisecondCounterHiRes();
+      perfSum_ = perfMax_ = 0; perfN_ = 0;
+      juce::Timer::callAfterDelay(4000, [this, name, ui0, pr0, w0] {
+      const double wall = juce::Time::getMillisecondCounterHiRes() - w0;
+      const double ui = (cpuMsThisThread() - ui0) / wall * 100.0, pr = (cpuMsProcess() - pr0) / wall * 100.0;
       const double t0 = juce::Time::getMillisecondCounterHiRes();
       auto img = createComponentSnapshot(getLocalBounds(), true, 1.f);
       const double paint = juce::Time::getMillisecondCounterHiRes() - t0;
-      juce::String o; o << "timer avg " << juce::String(perfSum_ / juce::jmax(1, perfN_), 2) << " ms, max " << juce::String(perfMax_, 2) << " ms over " << perfN_
-                        << " ticks; full paint " << juce::String(paint, 1) << " ms";
-      juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw-perf.txt").replaceWithText(o);
+      juce::String o; o << name << ": UI thread " << juce::String(ui, 1) << " % of a core, process " << juce::String(pr, 1) << " %; timer avg "
+                        << juce::String(perfSum_ / juce::jmax(1, perfN_), 2) << " ms, max " << juce::String(perfMax_, 2) << " ms over " << perfN_
+                        << " ticks; full paint " << juce::String(paint, 1) << " ms\n";
+      juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw-perf.txt").appendText(o);
+      });
     });
   }
   if (name == "chain") {  // test hook: track 1's chain saved to a temp preset, loaded onto track 2 (old plugin replaced)
@@ -1966,6 +1992,9 @@ void MainComponent::runScenario(const juce::String& nameIn) {
     T().applyPreset(name.fromFirstOccurrenceOf("look-", false, false)); T().changed();
     toggleDisplayPanel();
   }
+  if (name == "hw-listen") { T().applyPreset("hardware"); applyTheme(); setListen(true); }
+  if (name == "hw2-listen") { T().applyPreset("hardware2"); applyTheme(); setListen(true); }  // test hook: the Hardware look's big master
+  if (name.startsWith("lookx-")) { T().applyPreset(name.fromFirstOccurrenceOf("lookx-", false, false)); applyTheme(); }  // test hook: a preset, no panel
   if (name == "blue") { T().hue = 215.f; applyTheme(); }
   if (name == "glow-off") { T().glow = 0.f; applyTheme(); }
   if (name == "ambient-play") deck_.previewAmbient(1);  // test hook: the transport's light as if playing / recording (nothing plays)

@@ -31,6 +31,7 @@ class TransportKeys : public juce::Component, public MidiRegionProvider {
   static juce::Path loopSymbol(juce::Point<float> c);
   static juce::Path clickSymbol(juce::Point<float> c);
   static void drawFrostedLegend(juce::Graphics& g, const juce::Path& p, juce::Colour lc, float L);
+  void paintHardware(juce::Graphics& g);  // the Hardware look: cream deck keys, REC red, STOP blue, names printed below
 };
 
 // A menu key that shows an icon instead of a word (Display: a gear; Full: expand / contract by the window's mode).

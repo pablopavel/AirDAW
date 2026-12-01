@@ -74,6 +74,8 @@ class CategoryBrowser : public juce::Component {
     leftV_.setBounds(r.removeFromLeft(230)); r.removeFromLeft(6);
     rightV_.setBounds(r);
     show();
+    if ((group_ + 1) * PickRows::kH > leftV_.getHeight())  // the first category shown is further down: scroll to it
+      leftV_.setViewPosition(0, (group_ + 1) * PickRows::kH - leftV_.getHeight());
   }
   void paint(juce::Graphics& g) override {
     if (!findParentComponentOfClass<juce::CallOutBox>()) g.fillAll(juce::Colour(0xff141311));  // shown inline (snapshots)
@@ -92,10 +94,10 @@ class CategoryBrowser : public juce::Component {
     if (q.isEmpty()) {
       if (group_ < (int)groups_.size()) for (auto& it : groups_[(size_t)group_].items) { r.add(it.second); shown_.push_back(it.first); }
     } else {
-      std::set<int> seen;  // a favourite is also in its category: list it once
+      std::set<int> seen;  // a favourite is also in its category (same id): list it once
       for (auto& gp : groups_)
         for (auto& it : gp.items)
-          if (it.second.containsIgnoreCase(q) && seen.insert(it.first % 10000).second) { r.add(it.second); rr.add(gp.name); shown_.push_back(it.first); }
+          if (it.second.containsIgnoreCase(q) && seen.insert(it.first).second) { r.add(it.second); rr.add(gp.name); shown_.push_back(it.first); }
     }
     right_.setRows(r, rr, rightV_.getMaximumVisibleWidth());
     rightV_.setViewPosition(0, 0);

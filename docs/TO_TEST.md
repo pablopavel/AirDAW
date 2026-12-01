@@ -6,7 +6,7 @@ When something works, it is removed from this list; when it doesn't, it gets a n
 Last updated: 2026-11-29
 
 ## Mixer extras
-- [ ] Remove track (under Add track): removes the highest-numbered track with no recorded takes (cleared, so it doesn't come back by itself; Ctrl+Z undoes it); with every track holding takes it says so; the last track stays. In Mixer full screen the column is a full strip wide and the buses line up with the channels above.
+- [ ] The small X at the top-left of a track's name removes it: straight away when it has no recorded takes, with a question when it does; on a MIDI track it asks when the track has notes, sounds or an instrument; the last audio track stays. The column now has just Add track and Add MIDI track; in Mixer full screen it is a full strip wide and the buses line up with the channels above.
 - [ ] Mixer full screen (the corner button on the MASTER name plate): only the deck, the overview and the channels show, the strips in two rows (one row when the window is too short); the button again, METERS, or opening a channel's inserts goes back.
 - [ ] Insert panel divider (between the panel and the mixer): drag to resize it, in normal and Listen mode; double-click returns it to its own height; the height is kept after a restart.
 - [ ] Folding the mixer: drag the insert divider down (or the meter divider up) until the mixer is under ~200 px: it folds away and the panel you drag takes the room; dragging either divider back brings it out. Without dragging (opening the insert panel, a smaller window) the mixer never folds by itself.
@@ -42,6 +42,16 @@ newer (the workflow checks every Monday).
 - [ ] Track stems / bus stems (with and without the mix): one numbered file per playing track or bus in the stems folder; together they sound like the mix; "Master inserts on stems" off leaves the master's plugins out.
 - [ ] Cancel during an export removes its files; an export with a soloed track only has the soloed ones.
 
+## Hardware look (Display > Look > Classics > Hardware)
+- [ ] It looks like old studio gear: worn warm-grey paint (chips, grime, scratches, a little rust), black fluted knobs whose ridges turn with the knob, worn black fader caps, zinc / brass / rusty screws, cream keys, red LED readouts; every other look is unchanged, and picking another look takes the Hardware keys away.
+- [ ] Keys move: pressed they sink and spring back; latched ones (Mono, deck keys) stay a little lower and their lamp warms up and fades like a bulb; the transport keys (REC red, STOP blue, names printed under them) do the same.
+- [ ] M / S / monitor / T / R are cream rocker switches: clicking tips the rocker over and lights its jewel lens (amber, blue, green, violet, red); a strip's Inserts lamp is a jewel too.
+- [ ] Master VU (Listen mode): a dial meter with a white needle that sits at rest left of -20 when silent, reads 0 at -18 dBFS RMS (71 % of the scale, the real VU law) and goes into the red above 0.
+- [ ] Its parts can be mixed with other looks from Surfaces / Hardware: Worn paint, Warm grey, Hardware buttons, Fluted knobs, Worn faders, Dial VU.
+- [ ] Worn faders: each strip's cap is different (shade, how much of the white line is left, chips, scratches), now and then one sits crooked; they run in a real slot (no lit fill), and dragging one still works normally.
+- [ ] Hardware II (Classics > Hardware II): navy worn enamel, black knobs with an oxblood fin pointer, dark keys whose legends light amber, chrome bat-handle toggles for M / S / monitor / T / R that flip over with a jewel lamp above each, a lamp-lit cream VU in Listen mode; switching between Hardware and Hardware II changes all of it.
+- [ ] Speed: AirDAW feels as light as before the Hardware look (idle, playing, dragging faders, Listen mode), in every look.
+
 ## MIDI tracks (the mixer's column: + MIDI)
 - [ ] + MIDI adds a MIDI track (up to 8): a drum machine with the Analog kit, its window opens; the strip's button opens / closes the window (lit while open); right-click the name > Remove MIDI track.
 - [ ] An old project with the drum machine opens with it as MIDI 1 (pads, notes, settings kept); a new project has no MIDI tracks.
@@ -49,9 +59,9 @@ newer (the workflow checks every Monday).
 - [ ] Your MIDI keyboard plays the armed MIDI track (or, with none armed, the one whose window is open, else the first); arm + Record: held keys become notes with their lengths (on the grid with "Quantise while recording"); several drum-machine tracks each play their own pads.
 - [ ] Save, close, reopen: MIDI tracks come back with their kind, kit or instrument (and its sound settings), notes and patterns; Ctrl+Z undoes note edits; an export includes them and Track stems gives each its own stem.
 
-## VST3 plugins (Plugins panel > VST3, or the insert picker's last category)
+## VST3 plugins (Plugins panel > VST3, or the insert picker's last category, "All Those Other Plug-ins…")
 - [ ] Scan for VST3 plugins: it runs in the background and lists effects and instruments (a plugin that crashes while being read is skipped as failed, AirDAW keeps running); Add a folder adds another place to look.
-- [ ] Insert picker: VST3 effects by maker; loading one puts it in the slot with its knobs, Open plugin window shows its editor; it saves and loads with the project and in chain presets.
+- [ ] Insert picker: "All Those Other Plug-ins…" at the bottom of the categories lists every VST3 effect (name · maker, A to Z) and, last, Scan again; typing in the search finds them too; loading one puts it in the slot with its knobs, Open plugin window shows its editor; it saves and loads with the project and in chain presets.
 - [ ] Plugin delay compensation: a plugin with delay (e.g. a linear-phase EQ or look-ahead limiter) on one track keeps it in time with the others; the deck's latency readout shows "pdc" and its tooltip the delay; recording a new take over it lines up; an export starts on time.
 
 ## Drum machine (a MIDI track set to Drum machine)

@@ -5,6 +5,7 @@ namespace ui {
 static juce::String mmss(double sec) { const int s = (int)sec; return juce::String::formatted("%02d:%02d", s / 60, s % 60); }
 
 TakesBar::TakesBar(AppCtx& ctx) : ctx_(ctx) {
+  setOpaque(true);
   for (juce::Component* c : std::initializer_list<juce::Component*>{&region_, &loop_, &keep_, &del_, &clear_, &view_, &closeL_, &closeR_}) addAndMakeVisible(c);
   for (auto* b : {&closeL_, &closeR_}) {  // close on both ends (like the insert panel)
     b->setButtonText(juce::String(juce::CharPointer_UTF8("\xe2\x9c\x95")));

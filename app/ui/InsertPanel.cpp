@@ -686,11 +686,13 @@ class AddCard : public juce::Component {
     auto list = pickerList(showOld);
     box_.setTextWhenNothingSelected(juce::String(juce::CharPointer_UTF8("Choose Airwindows plugin\xe2\x80\xa6")));
     const auto favs = favourites(ctx);
+    int favGroup = -1;
     if (!favs.isEmpty()) {  // favourites first (ids offset so they never clash with the main list)
       box_.addSectionHeading(juce::String(juce::CharPointer_UTF8("\xe2\x98\x85 Favourites")));
       PickGroup fg{juce::String(juce::CharPointer_UTF8("\xe2\x98\x85 Favourites")), {}};
       for (auto& f : favs) if (airdaw::effectExists(f.toStdString())) { box_.addItem(f, 10000 + names_.size()); fg.items.push_back({10000 + names_.size(), f}); names_.add(f); }
       if (!fg.items.empty()) box_.groups.push_back(std::move(fg));
+      favGroup = (int)box_.groups.size() - 1;
     }
     const int favCount = names_.size();
     // Categories are collapsed: each one is a submenu that opens to its plugins (favourites stay on top, open).
@@ -712,22 +714,24 @@ class AddCard : public juce::Component {
       names_.add(list[(size_t)i].name);
     }
     flush();
-    // VST3 effects found by the plugin scan, by maker (ids from 30000; 39999: scan now)
+    if (favGroup >= 0)  // the favourites in the browser use their category entry's id, so a search lists each once
+      for (auto& it : box_.groups[(size_t)favGroup].items) {
+        const int k = names_.indexOf(names_[it.first - 10000], false, favCount);
+        if (k >= 0) it.first = k + 1;
+      }
+    // VST3 effects found by the plugin scan: one category at the bottom (ids from 30000; 39999: scan now)
     vst3_ = PluginCatalog::get().effects();
+    std::stable_sort(vst3_.begin(), vst3_.end(), [](const juce::PluginDescription& x, const juce::PluginDescription& y) { return x.name.compareIgnoreCase(y.name) < 0; });
     {
-      CategoryGroup g; juce::String maker;
-      auto flushV = [&] { if (!g.items.empty()) box_.groups.push_back(std::move(g)); g = {}; };
+      CategoryGroup g{juce::String(juce::CharPointer_UTF8("All Those Other Plug-ins\xe2\x80\xa6")), {}};
       for (int i = 0; i < (int)vst3_.size(); ++i) {
         const auto& d = vst3_[(size_t)i];
-        const auto mk = d.manufacturerName.isEmpty() ? juce::String("Other") : d.manufacturerName;
-        if (mk != maker) { flushV(); maker = mk; g.name = "VST3 " + juce::String(juce::CharPointer_UTF8("\xc2\xb7 ")) + mk; }
-        box_.addItem(d.name, 30000 + i); g.items.push_back({30000 + i, d.name});
+        const auto label = d.manufacturerName.isEmpty() ? d.name : d.name + juce::String(juce::CharPointer_UTF8("  \xc2\xb7 ")) + d.manufacturerName;
+        box_.addItem(label, 30000 + i); g.items.push_back({30000 + i, label});
       }
-      flushV();
-      CategoryGroup scan{"VST3: scan for plugins", {}};
-      box_.addItem(juce::String(juce::CharPointer_UTF8("Scan this computer for VST3 plugins\xe2\x80\xa6")), 39999);
-      scan.items.push_back({39999, juce::String(juce::CharPointer_UTF8("Scan this computer for VST3 plugins\xe2\x80\xa6"))});
-      box_.groups.push_back(std::move(scan));
+      const juce::String scanLabel(juce::CharPointer_UTF8(vst3_.empty() ? "Scan this computer for VST3 plugins\xe2\x80\xa6" : "Scan again for VST3 plugins\xe2\x80\xa6"));
+      box_.addItem(scanLabel, 39999); g.items.push_back({39999, scanLabel});
+      box_.groups.push_back(std::move(g));
     }
     box_.onChange = [this] {
       const int id = box_.getSelectedId(); if (id <= 0) return;
@@ -1115,8 +1119,8 @@ void MixKnob::paint(juce::Graphics& g) {
   auto r = getLocalBounds().toFloat();
   const float ks = juce::jmin(30.f, r.getHeight() - 6.f);
   juce::Rectangle<float> k(r.getX() + 2.f, r.getCentreY() - ks / 2.f, ks, ks);
-  t.drawKnobCap(g, k);
   const float ang = (v_ / 100.f - 0.5f) * 1.5f * juce::MathConstants<float>::pi;
+  t.drawKnobCap(g, k, ang);
   juce::Line<float> ptr(0, -ks / 2.f + 3.f, 0, -ks / 2.f + 11.f);
   ptr.applyTransform(juce::AffineTransform::rotation(ang).translated(k.getCentreX(), k.getCentreY()));
   g.setColour(t.knobPointer()); g.drawLine(ptr, 2.f);

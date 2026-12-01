@@ -1,4 +1,5 @@
 #include "AirLookAndFeel.h"
+#include "Hardware.h"
 
 namespace ui {
 
@@ -78,6 +79,32 @@ static juce::Colour consoleFace(const juce::Button& b, bool down) {
   return coloured ? cap.withMultipliedBrightness(0.42f).withMultipliedSaturation(0.85f) : juce::Colour(0xff47474c);
 }
 
+// Hardware look: a key's cap (tinted plastic for the strip keys, else cream), its rocker, its movement and lamp.
+static bool hwLook() { return T().hwKeys(); }
+static juce::Colour hwCap(const juce::Button& b, bool& neutral) {
+  const auto& pr = b.getProperties();
+  neutral = false;
+  if (pr.contains("cap")) { const juce::int64 v = pr["cap"]; if (v != 0) return juce::Colour((juce::uint32)v); }
+  const auto kind = pr["kind"].toString();
+  if (kind == "m") return juce::Colour(0xffe39a2e);
+  if (kind == "s") return juce::Colour(0xff2f7fc6);
+  if (kind == "r") return juce::Colour(0xffd0262c);
+  if (kind == "t") return juce::Colour(0xff8f74d2);
+  if (kind == "mon") return juce::Colour(0xff3fae62);
+  neutral = true;
+  return juce::Colour(0xffffc970);
+}
+static bool hwRocker(const juce::Button& b) { return (bool)b.getProperties()["sw"]; }
+static juce::Rectangle<float> hwRockerRect(const juce::Button& b) {
+  const auto r = b.getLocalBounds().toFloat().reduced(0.5f);
+  return r.withSizeKeepingCentre(juce::jmin(r.getWidth(), r.getHeight() * 0.78f), r.getHeight());
+}
+static float hwPress(juce::Button& b, bool down) {  // latched keys sit a little lower than free ones
+  return anim(b, 0, down ? 1.f : b.getToggleState() ? 0.6f : 0.f, down ? 22.f : 60.f);
+}
+static float hwTilt(juce::Button& b) { return anim(b, 0, b.getToggleState() ? 1.f : 0.f, 55.f); }
+static float hwLampOf(juce::Button& b, bool lit) { return anim(b, 1, lit ? 1.f : 0.f, lit ? 45.f : 190.f); }  // a bulb: quick on, slow off
+
 bool AirLookAndFeel::isSwitch(const juce::Button& b) { return T().buttons == "toggle" && (bool)b.getProperties()["sw"]; }
 
 // A toggle's printed label strip, taken off the top of `r` (the switch goes below it).
@@ -88,6 +115,14 @@ juce::Rectangle<float> AirLookAndFeel::legendArea(juce::Button& b, bool down) {
   const auto kind = b.getProperties()["kind"].toString();
   if (isSwitch(b)) return switchLabel(r);
   if (kind == "flat" || kind == "lcd") return r.reduced(4.f, 1.f);
+  if (hwLook()) {
+    if (hwRocker(b)) {
+      if (T().hwDark()) return Theme::batLegend(b.getLocalBounds().toFloat());
+      const auto f = Theme::rockerFace(hwRockerRect(b));
+      return f.withTop(Theme::rockerSplit(f, hwTilt(b))).reduced(0.5f, 1.f);
+    }
+    return Theme::hwKeyFace(r.reduced(0.5f), hwPress(b, down));
+  }
   if (classicLook()) {
     r = r.reduced(4.f, 1.f);
     if (kind == "key") { r = r.withTrimmedBottom(4.f); if (down || b.getToggleState()) r = r.translated(0.f, 3.f); }
@@ -107,6 +142,15 @@ juce::Colour AirLookAndFeel::legendColour(juce::Button& b, bool down) {
   else if (isSwitch(b)) {
     bool coloured; const auto cap = capColour(b, coloured);
     col = b.getToggleState() ? cap.interpolatedWith(juce::Colours::white, 0.35f) : Theme::dim();
+  } else if (hwLook()) {
+    bool neutral; const auto cap = hwCap(b, neutral);
+    if (hwRocker(b)) col = T().hwDark() ? juce::Colour(0xffd9d3c3) : juce::Colour(0xff2a2419);  // printed on the panel / ink on cream
+    else if (neutral && T().hwDark()) col = juce::Colour(0xffe0dacb).interpolatedWith(T().am().brighter(0.35f), hwLampOf(b, consoleLit(b, down)));  // lit legend
+    else if (neutral) col = juce::Colour(0xff2a2419);
+    else {
+      const float lamp = hwLampOf(b, consoleLit(b, down));
+      col = juce::Colour(0xfff1ebdd).interpolatedWith(cap.brighter(0.25f).getPerceivedBrightness() > 0.62f ? juce::Colour(0xff1a1206) : juce::Colours::white, lamp);
+    }
   } else if (classicLook()) {
     col = b.findColour(juce::TextButton::textColourOffId);
     if (b.getToggleState() || (down && kind == "key")) { juce::Colour a, c, txt, gl; litColours(kind, a, c, txt, gl); col = txt; }
@@ -135,6 +179,16 @@ void AirLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& b, co
     g.setColour(juce::Colour(0xff100a03)); g.fillRoundedRectangle(r, 3.f);
     g.setColour(juce::Colours::black.withAlpha(0.8f)); g.drawHorizontalLine((int)r.getY() + 1, r.getX() + 2, r.getRight() - 2);
     g.setColour(over ? T().amd() : juce::Colours::black); g.drawRoundedRectangle(r, 3.f, 1.f);
+    return;
+  }
+  if (hwLook()) {  // keys travel when pressed, rockers tip over, lamps warm up and fade
+    bool neutral; const auto cap = hwCap(b, neutral);
+    if (hwRocker(b)) {
+      if (T().hwDark()) T().drawBatToggle(g, b.getLocalBounds().toFloat(), hwTilt(b), neutral ? T().am() : cap, hwLampOf(b, b.getToggleState()), over && b.isEnabled(), wearSeed(b));
+      else T().drawRocker(g, hwRockerRect(b), hwTilt(b), neutral ? T().am() : cap, hwLampOf(b, b.getToggleState()), over && b.isEnabled(), wearSeed(b));
+      return;
+    }
+    T().drawHwKey(g, r, cap, neutral, hwLampOf(b, consoleLit(b, down)), hwPress(b, down), over, b.isEnabled(), wearSeed(b));
     return;
   }
   if (isSwitch(b)) {  // bat-handle toggle under a small printed label
@@ -214,6 +268,12 @@ void AirLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& b, bool
   }
   auto r = legendArea(b, down);
   if (isSwitch(b)) font = Theme::spaced(Theme::uiFont(juce::jmin(10.f, r.getHeight()), true), 0.06f);
+  if (hwLook() && hwRocker(b) && T().hwDark()) {  // printed beside the toggle: small, bold, never squeezed into "..."
+    g.setFont(Theme::uiFont(juce::jmin(10.f, r.getWidth() * 1.15f), true));
+    g.setColour(legendColour(b, down));
+    g.drawText(text, r.expanded(3.f, 0.f), juce::Justification::centred, false);
+    return;
+  }
   g.setFont(font);
   g.setColour(legendColour(b, down));
   g.drawFittedText(text, r.toNearestInt().reduced(classicLook() || isSwitch(b) ? 0 : 2, 0), juce::Justification::centred, 3, 0.7f);
@@ -221,6 +281,15 @@ void AirLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& b, bool
 
 void AirLookAndFeel::drawToggleButton(juce::Graphics& g, juce::ToggleButton& b, bool over, bool) {
   auto r = b.getLocalBounds().toFloat();
+  if (hwLook()) {  // a small rocker with its lamp
+    const bool on = b.getToggleState();
+    const float pos = anim(b, 0, on ? 1.f : 0.f, 55.f), lit = anim(b, 1, on ? 1.f : 0.f, on ? 45.f : 190.f);
+    if (T().hwDark()) T().drawBatToggle(g, r.removeFromLeft(r.getHeight() * 0.95f), pos, T().am(), lit, over, wearSeed(b));
+    else T().drawRocker(g, r.removeFromLeft(r.getHeight() * 0.72f).reduced(1.f, 0.f), pos, T().am(), lit, over, wearSeed(b));
+    g.setColour(Theme::tx()); g.setFont(Theme::uiFont(13.f));
+    g.drawText(b.getButtonText(), r.withTrimmedLeft(5.f), juce::Justification::centredLeft, true);
+    return;
+  }
   if (T().buttons == "toggle") {  // a small bat-handle switch in place of the tick box
     T().drawToggleSwitch(g, r.removeFromLeft(r.getHeight() * 0.9f).reduced(1.f), b.getToggleState(), T().am(), over);
     g.setColour(Theme::tx()); g.setFont(Theme::uiFont(13.f));

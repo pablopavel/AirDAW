@@ -1,4 +1,5 @@
 #include "Widgets.h"
+#include "Hardware.h"
 
 namespace ui {
 
@@ -28,7 +29,8 @@ void NamePlate::paint(juce::Graphics& g) {
   g.setColour(juce::Colours::white.withAlpha(0.5f)); g.drawHorizontalLine((int)r.getY(), r.getX() + 3.f, r.getRight() - 3.f);
   g.setColour(juce::Colour(0xff1b1b1b));
   g.setFont(Theme::spaced(Theme::uiFont(juce::jmin(15.f, r.getHeight() * 0.5f), true), 0.1f));
-  g.drawFittedText(name_.toUpperCase(), getLocalBounds().reduced(4, 0).withTrimmedBottom(2), juce::Justification::centred, 1, 0.8f);
+  g.drawFittedText(name_.toUpperCase(), getLocalBounds().withTrimmedLeft(leftInset).withTrimmedRight(leftInset).reduced(4, 0).withTrimmedBottom(2),
+                   juce::Justification::centred, 1, 0.8f);
 }
 void NamePlate::mouseUp(const juce::MouseEvent& e) {
   if (!e.mouseWasClicked() || dragged_) return;
@@ -113,8 +115,8 @@ void GainKnob::paint(juce::Graphics& g) {
   g.fillRoundedRectangle(r, 4.f);
   const float ks = juce::jmin(32.f, r.getHeight() - 6.f);
   juce::Rectangle<float> k(r.getX() + 8.f, r.getCentreY() - ks / 2.f, ks, ks);
-  t.drawKnobCap(g, k);
   const float ang = v_ / 24.f * 135.f * juce::MathConstants<float>::pi / 180.f;
+  t.drawKnobCap(g, k, ang);
   juce::Line<float> ptr(0, -ks / 2.f + 3.f, 0, -ks / 2.f + 12.f);
   ptr.applyTransform(juce::AffineTransform::rotation(ang).translated(k.getCentreX(), k.getCentreY()));
   g.setColour(t.knobPointer()); g.drawLine(ptr, 2.f);
@@ -136,6 +138,16 @@ void PanSlider::paint(juce::Graphics& g) {
   g.setColour(juce::Colour(0x12ffffff)); g.drawRoundedRectangle(track, 2.f, 1.f);
   const float x = juce::jmap(v_, -1.f, 1.f, r.getX() + 7.5f, r.getRight() - 7.5f);
   juce::Rectangle<float> th(x - 7.5f, cy - 7.5f, 15.f, 15.f);
+  if (t.knobs == "fluted" || t.knobs == "fin") {  // a black bakelite slider knob with a painted line
+    const auto kb = th.withSizeKeepingCentre(11.f, 16.f);
+    g.setColour(juce::Colours::black.withAlpha(0.6f)); g.fillRoundedRectangle(kb.translated(0.8f, 2.f), 2.5f);
+    juce::ColourGradient cg(juce::Colour(0xff3a3a3d), kb.getX(), 0.f, juce::Colour(0xff0a0a0b), kb.getRight(), 0.f, false);
+    cg.addColour(0.35, juce::Colour(0xff2a2a2d));
+    g.setGradientFill(cg); g.fillRoundedRectangle(kb, 2.5f);
+    g.setColour(juce::Colours::white.withAlpha(0.25f)); g.drawHorizontalLine((int)kb.getY() + 1, kb.getX() + 2.f, kb.getRight() - 2.f);
+    g.setColour(t.knobPointer()); g.fillRect(kb.getCentreX() - 0.75f, kb.getY() + 2.5f, 1.5f, kb.getHeight() - 5.f);
+    return;
+  }
   t.drawGlow(g, th.reduced(2.5f), t.am(), 9.f, 0.7f, th.reduced(2.5f).getWidth() / 2.f);  // round, like the thumb
   g.setColour(juce::Colours::black.withAlpha(0.7f)); g.fillEllipse(th.translated(0.f, 2.f));
   g.setGradientFill(juce::ColourGradient(t.c(0xffffe9bd), th.getX() + 5.f, th.getY() + 4.f, t.am(), th.getCentreX(), th.getBottom(), true));
@@ -201,8 +213,17 @@ void FaderBlock::mouseDown(const juce::MouseEvent& e) {
 void FaderBlock::setMeter(float pl, float pr) {
   // Fast attack, ~300 ms release at 30 updates/s.
   mL_ = juce::jmax(pl, mL_ * 0.82f); mR_ = juce::jmax(pr, mR_ * 0.82f);
+  const int tl = ladderTop(mL_), tr = ladderTop(mR_);
+  if (tl == topL_ && tr == topR_) return;  // silence (or a steady level): nothing to redraw
+  topL_ = tl; topR_ = tr;
   auto a = trackArea();
   repaint(a.withLeft(a.getRight() - kLadW - 1.f).toNearestInt());
+}
+
+int FaderBlock::ladderTop(float lvl) const {
+  const auto a = trackArea();
+  if (!(lvl > 0.001f)) return (int)a.getBottom();
+  return (int)std::floor((a.getBottom() - 22.f - (a.getHeight() - 44.f) * vOf(20.f * std::log10(lvl)) / 100.f) / 5.f);  // the ladder's 5 px steps
 }
 
 void FaderBlock::paint(juce::Graphics& g) {
@@ -223,12 +244,15 @@ void FaderBlock::paint(juce::Graphics& g) {
   }
   // fader track and fill
   const float fx = a.getX() + kScaleW + kGap, cx = fx + kFaderW / 2.f, y = yOf(v_);
-  g.setColour(juce::Colour(0xff050505)); g.fillRect(cx - 2.5f, a.getY(), 5.f, H);
-  juce::Rectangle<float> fill(cx - 2.5f, y, 5.f, a.getBottom() - y);
-  t.drawGlow(g, fill, t.am(), 5.f, 0.5f);
-  g.setColour(t.am()); g.fillRect(fill);
+  if (t.faders == "worn") t.drawFaderSlot(g, juce::Rectangle<float>(cx - 3.f, a.getY(), 6.f, H));  // a real slot, no lit fill
+  else {
+    g.setColour(juce::Colour(0xff050505)); g.fillRect(cx - 2.5f, a.getY(), 5.f, H);
+    juce::Rectangle<float> fill(cx - 2.5f, y, 5.f, a.getBottom() - y);
+    t.drawGlow(g, fill, t.am(), 5.f, 0.5f);
+    g.setColour(t.am()); g.fillRect(fill);
+  }
   // fader cap
-  t.drawFaderCap(g, juce::Rectangle<float>(fx, y - 22.f, kFaderW, 44.f));
+  t.drawFaderCap(g, juce::Rectangle<float>(fx, y - 22.f, kFaderW, 44.f), seed);
   // ladder meters (aligned to the dB scale)
   const float lx = fx + kFaderW + kGap;
   for (int ch = 0; ch < 2; ++ch) {
@@ -312,7 +336,7 @@ void PluginKnob::paint(juce::Graphics& g) {
   }
   // chrome cap
   auto cap = k.reduced(8.f);
-  t.drawKnobCap(g, cap);
+  t.drawKnobCap(g, cap, a0 + span * v);
   // pointer
   juce::Path p; p.addRoundedRectangle(-2.f, -D / 2.f + 10.f, 4.f, 11.f, 2.f);
   p.applyTransform(juce::AffineTransform::rotation(a0 + span * v).translated(c.x, c.y));
@@ -330,6 +354,8 @@ void PluginKnob::paint(juce::Graphics& g) {
 void VuMeter::paint(juce::Graphics& g) {
   auto& t = T();
   auto b = getLocalBounds().toFloat();
+  if (t.vuFace == "dial") { paintDialVu(g, b, word_, lv_); return; }
+  if (t.vuFace == "lamp") { paintLampVu(g, b, word_, lv_); return; }
   const float s = juce::jmin(b.getWidth() / 120.f, b.getHeight() / 70.f);
   const float ox = b.getX() + (b.getWidth() - 120.f * s) / 2.f, oy = b.getY() + (b.getHeight() - 70.f * s) / 2.f;
   auto P = [&](float x, float y) { return juce::Point<float>(ox + x * s, oy + y * s); };
@@ -402,10 +428,13 @@ void InsertSlot::paint(juce::Graphics& g) {
     g.setColour(open ? t.am() : juce::Colours::black); g.drawRoundedRectangle(r, t.rad(4.f), open ? 1.5f : 1.f);
     juce::Rectangle<float> led(r.getX() + 7.f, r.getCentreY() - 4.f, 8.f, 8.f);
     const bool on = count > 0 && lit;
-    if (on) { t.drawGlow(g, led, t.am(), 6.f, 0.8f, 4.f); g.setColour(t.am()); }
-    else g.setColour(count > 0 ? t.c(0xff5b4a2c) : t.c(0xff2a1a08));
-    g.fillEllipse(led);
-    g.setColour(juce::Colours::white.withAlpha(on ? 0.55f : 0.1f)); g.fillEllipse(led.reduced(2.5f).translated(-0.5f, -0.5f));
+    if (t.hwKeys()) t.drawJewel(g, led.expanded(1.5f), t.am(), anim(*this, 0, on ? 1.f : 0.f, on ? 45.f : 190.f));
+    else {
+      if (on) { t.drawGlow(g, led, t.am(), 6.f, 0.8f, 4.f); g.setColour(t.am()); }
+      else g.setColour(count > 0 ? t.c(0xff5b4a2c) : t.c(0xff2a1a08));
+      g.fillEllipse(led);
+      g.setColour(juce::Colours::white.withAlpha(on ? 0.55f : 0.1f)); g.fillEllipse(led.reduced(2.5f).translated(-0.5f, -0.5f));
+    }
     auto tr = r.withTrimmedLeft(21.f).withTrimmedRight(4.f);
     if (count > 0) {
       auto badge = tr.removeFromRight(juce::jmax(20.f, 8.f + 7.f * (float)juce::String(count).length())).reduced(0.f, 3.f);

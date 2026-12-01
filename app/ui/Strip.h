@@ -27,6 +27,26 @@ class MonitorButton : public juce::TextButton {
 };
 
 // Track or bus strip. Drag it by its name plate onto another strip (tracks among tracks, buses among buses) to move it.
+// The small X at a strip name's top-left: closes the track.
+class CloseX : public juce::Component, public juce::SettableTooltipClient {
+ public:
+  CloseX() { setRepaintsOnMouseActivity(true); setMouseCursor(juce::MouseCursor::PointingHandCursor); }
+  std::function<void()> onClick;
+  void paint(juce::Graphics& g) override {
+    const bool over = isMouseOver(), down = isMouseButtonDown();
+    auto r = getLocalBounds().toFloat().reduced(1.f);
+    if (over) { g.setColour(juce::Colour(0xffc0392b).withAlpha(down ? 0.95f : 0.8f)); g.fillEllipse(r); }
+    const float k = r.getWidth() * 0.27f;
+    const auto c = r.getCentre();
+    g.setColour(over ? juce::Colours::white : juce::Colour(0xff1b1b1b).withAlpha(0.55f));
+    g.drawLine(c.x - k, c.y - k, c.x + k, c.y + k, 1.5f);
+    g.drawLine(c.x - k, c.y + k, c.x + k, c.y - k, 1.5f);
+  }
+  void mouseUp(const juce::MouseEvent& e) override {
+    if (e.mouseWasClicked() && !e.mods.isPopupMenu() && getLocalBounds().contains(e.getPosition()) && onClick) onClick();
+  }
+};
+
 class Strip : public juce::Component, public juce::DragAndDropTarget {
  public:
   Strip(AppCtx& ctx, int channelId);
@@ -47,6 +67,7 @@ class Strip : public juce::Component, public juce::DragAndDropTarget {
   AppCtx& ctx_;
   const int id_;
   NamePlate plate_;
+  CloseX close_;  // tracks and MIDI tracks
   juce::TextButton chn_, in_, route_, m_{"M"}, s_{"S"}, t_{"T"}, r_{"R"}, pol_;
   MonitorButton mon_;
   GainKnob gain_;

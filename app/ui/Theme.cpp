@@ -1,4 +1,5 @@
 #include "Theme.h"
+#include "Hardware.h"
 
 namespace ui {
 
@@ -33,6 +34,8 @@ const std::pair<const char*, const char*> kPresets[] = {
     {"e80", "hue=140 glow=1.6 ws=ebony gr=satin fp=matte rd=sharp mat=rack knob=bake fd=black vu=white lcd=green font=condensed"},
     {"e90", "hue=215 ws=ebony gr=satin fp=crinkle ww=thin panel=std tint=navy mat=chrome knob=bake fd=black vu=white lcd=cyan font=industrial"},
     {"e00", "hue=200 glow=1.6 ws=ebony gr=satin fp=glass rd=round ww=thin mat=chrome fd=black vu=white lcd=white"},
+    {"hardware", "hue=24 glow=0.6 fp=worn rd=normal panel=std tint=sony mat=rack knob=fluted fd=worn vu=dial lcd=red font=grotesque scr=1 btn=hw"},
+    {"hardware2", "hue=30 glow=0.9 fp=worn rd=normal panel=std tint=navy mat=rack knob=fin fd=worn vu=lamp lcd=accent font=geometric scr=1 btn=hw2"},
 };
 std::vector<std::pair<juce::String, juce::String>> presetPairs(const juce::String& id) {
   std::vector<std::pair<juce::String, juce::String>> v;
@@ -66,7 +69,10 @@ void Theme::setOption(const juce::String& key, const juce::String& v) {
     if (key == o.key) { if (o.s) this->*(o.s) = v; else this->*(o.b) = v.getIntValue() != 0; }
 }
 
-void Theme::applyPreset(const juce::String& id) { for (auto& [k, v] : presetPairs(id)) setOption(k, v); }
+void Theme::applyPreset(const juce::String& id) {
+  for (auto& [k, v] : presetPairs(id)) setOption(k, v);
+  if (id != "hardware" && id != "hardware2" && hwKeys()) buttons = "classic";  // leaving the Hardware looks: their keys go with them
+}
 
 bool Theme::presetActive(const juce::String& id) const {
   auto v = presetPairs(id);
@@ -131,9 +137,10 @@ juce::Colour Theme::c(juce::uint32 argb) const {
 static const juce::uint32* tintColours(const juce::String& t) {
   static const juce::uint32 slate[4] = {0xff2a3038, 0xff1a1f26, 0xff10141a, 0xff0a0d12}, hammer[4] = {0xff2f3a35, 0xff1d2622, 0xff101613, 0xff0a0f0c},
                             olive[4] = {0xff3a3a28, 0xff25251a, 0xff14140d, 0xff0b0b07}, oxblood[4] = {0xff3d2428, 0xff26151a, 0xff150b0e, 0xff0c0608},
-                            navy[4] = {0xff222c42, 0xff151c2e, 0xff0b101c, 0xff070a12}, bronze[4] = {0xff3a2e22, 0xff241b13, 0xff130e09, 0xff0a0705};
+                            navy[4] = {0xff222c42, 0xff151c2e, 0xff0b101c, 0xff070a12}, bronze[4] = {0xff3a2e22, 0xff241b13, 0xff130e09, 0xff0a0705},
+                            sony[4] = {0xff4b4a46, 0xff373633, 0xff1d1c1a, 0xff100f0e};
   if (t == "slate") return slate; if (t == "hammer") return hammer; if (t == "olive") return olive;
-  if (t == "oxblood") return oxblood; if (t == "navy") return navy; if (t == "bronze") return bronze;
+  if (t == "oxblood") return oxblood; if (t == "navy") return navy; if (t == "bronze") return bronze; if (t == "sony") return sony;
   return nullptr;
 }
 static juce::Colour pal(const Theme& t, int i) {
@@ -182,6 +189,7 @@ const juce::Image& Theme::texture() const {
   if (tile_.isValid() || faceplate == "matte" || faceplate == "glass") return tile_;
   auto make = [](int w, int h) { return juce::Image(juce::Image::ARGB, w, h, true); };
   juce::Random rng(42);
+  if (faceplate == "worn") { tile_ = makeWornTile(); return tile_; }
   if (faceplate == "ribbed") {
     tile_ = make(5, 4); juce::Graphics g(tile_);
     g.setColour(juce::Colour(0x50000000)); g.fillRect(0, 0, 1, 4);
@@ -225,7 +233,28 @@ const juce::Image& Theme::texture() const {
   return tile_;
 }
 
-void Theme::drawBrush(juce::Graphics& g, juce::Rectangle<float> r, bool bus) const {
+void Theme::drawBrush(juce::Graphics& g, juce::Rectangle<float> r, bool bus, juce::uint32 seed) const {
+  const int w = juce::roundToInt(r.getWidth()), h = juce::roundToInt(r.getHeight());
+  if (w <= 0 || h <= 0) return;
+  const float sc = juce::jlimit(0.25f, 8.f, g.getInternalContext().getPhysicalPixelScaleFactor());
+  const int pw = juce::jmax(1, juce::roundToInt((float)w * sc)), ph = juce::jmax(1, juce::roundToInt((float)h * sc));
+  const juce::uint64 key = ((juce::uint64)(juce::uint32)pw << 44) ^ ((juce::uint64)(juce::uint32)ph << 24) ^ ((juce::uint64)seed << 1) ^ (bus ? 1u : 0u)
+                           ^ ((juce::uint64)(juce::uint32)w * 0x9E3779B97F4A7C15ull);
+  auto it = brushCache_.find(key);
+  if (it == brushCache_.end()) {
+    if (brushCache_.size() > 160) brushCache_.clear();  // sizes come and go (window resizes, dividers)
+    juce::Image img(juce::Image::RGB, pw, ph, false);
+    {
+      juce::Graphics ig(img);
+      ig.addTransform(juce::AffineTransform::scale((float)pw / (float)w, (float)ph / (float)h));
+      paintBrush(ig, {0.f, 0.f, (float)w, (float)h}, bus, seed);
+    }
+    it = brushCache_.emplace(key, img).first;
+  }
+  g.drawImageTransformed(it->second, juce::AffineTransform::scale((float)w / (float)pw, (float)h / (float)ph).translated(std::round(r.getX()), std::round(r.getY())));
+}
+
+void Theme::paintBrush(juce::Graphics& g, juce::Rectangle<float> r, bool bus, juce::uint32 seed) const {
   auto a = m1(), b = m2();
   if (bus) { a = a.interpolatedWith(juce::Colour(0xff2f2a20), 0.45f); b = b.interpolatedWith(juce::Colour(0xff1a1813), 0.45f); }
   g.setGradientFill(juce::ColourGradient(a, r.getX(), r.getY(), b, r.getX(), r.getBottom(), false));
@@ -239,9 +268,10 @@ void Theme::drawBrush(juce::Graphics& g, juce::Rectangle<float> r, bool bus) con
     return;
   }
   if (auto& tex = texture(); tex.isValid()) {
-    g.setTiledImageFill(tex, (int)r.getX(), (int)r.getY(), 1.f);
+    g.setTiledImageFill(tex, (int)r.getX() + (int)(seed % 97u), (int)r.getY() + (int)(seed % 61u), 1.f);  // each panel its own part of the tile
     g.fillRect(r);
   }
+  if (worn()) drawWear(g, r, seed);
   g.setColour(juce::Colour(0x14ffffff)); g.fillRect(r.getX(), r.getY(), r.getWidth(), 1.f);
 }
 
@@ -371,6 +401,7 @@ void Theme::drawTrim(juce::Graphics& g, juce::Rectangle<int> ri, bool vertical, 
 }
 
 void Theme::drawScrew(juce::Graphics& g, juce::Point<float> c) const {
+  if (worn()) { drawWornScrew(g, c); return; }
   juce::Rectangle<float> s(c.x - 5.f, c.y - 5.f, 10.f, 10.f);
   g.setColour(juce::Colour(0xcc000000)); g.fillEllipse(s.translated(0.f, 1.f));
   juce::ColourGradient cg(juce::Colour(0xffd8d8dc), s.getX() + 3.5f, s.getY() + 3.f, juce::Colour(0xff2c2c30), s.getRight(), s.getBottom(), true);
@@ -381,7 +412,7 @@ void Theme::drawScrew(juce::Graphics& g, juce::Point<float> c) const {
 }
 
 // ---------------------------------------------------------------- knobs, fader caps
-void Theme::drawKnobCap(juce::Graphics& g, juce::Rectangle<float> k) const {
+void Theme::drawKnobCap(juce::Graphics& g, juce::Rectangle<float> k, float angle) const {
   const auto c = k.getCentre();
   const float R = k.getWidth() / 2.f;
   // contact shadow: soft, below and to the right (the light is above-left)
@@ -391,6 +422,8 @@ void Theme::drawKnobCap(juce::Graphics& g, juce::Rectangle<float> k) const {
     sg.addColour(0.7, juce::Colours::black.withAlpha(0.45f));
     g.setGradientFill(sg); g.fillEllipse(juce::Rectangle<float>(R * 2.5f, R * 2.5f).withCentre(sc));
   }
+  if (knobs == "fluted") { drawFlutedKnob(g, k, angle); return; }
+  if (knobs == "fin") { drawFinKnob(g, k, angle); return; }
   auto radial = [&](juce::Rectangle<float> e, juce::uint32 a, juce::uint32 m, juce::uint32 z, double mid) {
     juce::ColourGradient cg(juce::Colour(a), e.getX() + e.getWidth() * 0.35f, e.getY() + e.getHeight() * 0.3f, juce::Colour(z), e.getRight(), e.getBottom(), true);
     cg.addColour(mid, juce::Colour(m));
@@ -472,10 +505,13 @@ juce::Colour Theme::knobPointer() const {
   if (knobs == "gold") return juce::Colour(0xff1a1004);
   if (knobs == "knurl") return juce::Colour(0xff151515);
   if (knobs == "soft") return am();
+  if (knobs == "fluted") return juce::Colour(0xffe8e2cf);  // a painted white line
+  if (knobs == "fin") return juce::Colour(0xfff2ece0);     // along the fin's point
   return cream();
 }
 
-void Theme::drawFaderCap(juce::Graphics& g, juce::Rectangle<float> cap) const {
+void Theme::drawFaderCap(juce::Graphics& g, juce::Rectangle<float> cap, juce::uint32 seed) const {
+  if (faders == "worn") { drawWornFader(g, cap, seed); return; }
   // soft shadow on the panel below the cap
   g.setGradientFill(juce::ColourGradient(juce::Colours::black.withAlpha(0.75f), cap.getCentreX(), cap.getBottom() - 4.f,
                                          juce::Colours::transparentBlack, cap.getCentreX(), cap.getBottom() + 9.f, false));
@@ -487,6 +523,7 @@ void Theme::drawFaderCap(juce::Graphics& g, juce::Rectangle<float> cap) const {
   else if (faders == "grey") { side = 0xff4a4d52; mid = 0xff9a9ea5; top = 0xffd9dce0; stripe = juce::Colour(0xfff6f6f6); }
   else if (faders == "red") { side = 0xff5a1210; mid = 0xffc83a34; top = 0xffff8a80; stripe = juce::Colour(0xfff6f6f6); }
   else if (faders == "wood") { side = 0xff2b170b; mid = 0xff6b4428; top = 0xffa57a52; stripe = juce::Colour(0xfff1e6c3); }
+  else if (faders == "worn") { side = 0xff0b0b0c; mid = 0xff232326; top = 0xff505055; stripe = juce::Colour(0xffe6dcc0); }
   // body: lit from above-left, rounded sides
   juce::ColourGradient cg(juce::Colour(side), cap.getX(), 0, juce::Colour(side).darker(0.4f), cap.getRight(), 0, false);
   cg.addColour(0.3, juce::Colour(mid).brighter(0.08f)); cg.addColour(0.62, juce::Colour(mid));
@@ -511,6 +548,16 @@ void Theme::drawFaderCap(juce::Graphics& g, juce::Rectangle<float> cap) const {
     }
   g.setColour(stripe); g.fillRect(cap.getX(), cy - 1.5f, cap.getWidth(), 3.f);
   g.setColour(juce::Colours::black.withAlpha(0.35f)); g.fillRect(cap.getX(), cy + 1.5f, cap.getWidth(), 1.f);
+  if (faders == "worn") {  // the index line rubbed off in places, a dull patch where the finger rests, grime in the grooves
+    g.setColour(juce::Colour(mid));
+    g.fillRect(cap.getX() + cap.getWidth() * 0.2f, cy - 1.5f, 2.f, 1.6f);
+    g.fillRect(cap.getX() + cap.getWidth() * 0.56f, cy - 0.3f, 3.f, 1.8f);
+    g.fillRect(cap.getX() + cap.getWidth() * 0.82f, cy - 1.5f, 1.5f, 3.f);
+    g.setGradientFill(juce::ColourGradient(juce::Colours::white.withAlpha(0.1f), cap.getCentreX(), cap.getY() + cap.getHeight() * 0.3f,
+                                           juce::Colours::white.withAlpha(0.f), cap.getCentreX() + cap.getWidth() * 0.4f, cap.getY() + cap.getHeight() * 0.3f, true));
+    g.fillRoundedRectangle(cap.reduced(2.f), 3.f);
+    drawGrime(g, cap.reduced(3.f), 77u, 0.5f);
+  }
   g.setColour(juce::Colour(0xaa000000)); g.drawRoundedRectangle(cap, 3.f, 1.f);
 }
 

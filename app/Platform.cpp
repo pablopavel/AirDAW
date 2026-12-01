@@ -16,6 +16,28 @@ void setOwnerWindow(void* child, void* owner) {
 #endif
 }
 
+// CPU time used so far (ms): by the calling thread / by the whole process (the perf test hook).
+double cpuMsThisThread() {
+#if JUCE_WINDOWS
+  FILETIME c, e, k, u;
+  if (!::GetThreadTimes(::GetCurrentThread(), &c, &e, &k, &u)) return 0.0;
+  auto ms = [](FILETIME f) { return (double)(((unsigned long long)f.dwHighDateTime << 32) | f.dwLowDateTime) / 10000.0; };
+  return ms(k) + ms(u);
+#else
+  return 0.0;
+#endif
+}
+double cpuMsProcess() {
+#if JUCE_WINDOWS
+  FILETIME c, e, k, u;
+  if (!::GetProcessTimes(::GetCurrentProcess(), &c, &e, &k, &u)) return 0.0;
+  auto ms = [](FILETIME f) { return (double)(((unsigned long long)f.dwHighDateTime << 32) | f.dwLowDateTime) / 10000.0; };
+  return ms(k) + ms(u);
+#else
+  return 0.0;
+#endif
+}
+
 void raiseWorkerThreadPriority() {
 #if JUCE_WINDOWS
   ::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_HIGHEST);  // highest non-realtime priority
