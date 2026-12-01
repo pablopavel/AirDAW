@@ -42,6 +42,11 @@ newer (the workflow checks every Monday).
 - [ ] Track stems / bus stems (with and without the mix): one numbered file per playing track or bus in the stems folder; together they sound like the mix; "Master inserts on stems" off leaves the master's plugins out.
 - [ ] Cancel during an export removes its files; an export with a soloed track only has the soloed ones.
 
+## macOS / Linux (the builds from GitHub Actions)
+- [ ] macOS: AirDAW.app opens after "Open Anyway", asks for the microphone, plays and records through Core Audio (built-in and your interface), MIDI controllers work, the fonts look right, a VST3 scan finds your plugins, export WAV / AAC (and MP3 with lame installed), Plugins > Install update installs the Mac library.
+- [ ] Linux: AirDAW runs from the tarball, plays and records through ALSA (and JACK), MIDI works, export WAV (MP3 / AAC with lame / ffmpeg installed).
+- [ ] Both: it feels as light as on Windows.
+
 ## Hardware look (Display > Look > Classics > Hardware)
 - [ ] It looks like old studio gear: worn warm-grey paint (chips, grime, scratches, a little rust), black fluted knobs whose ridges turn with the knob, worn black fader caps, zinc / brass / rusty screws, cream keys, red LED readouts; every other look is unchanged, and picking another look takes the Hardware keys away.
 - [ ] Keys move: pressed they sink and spring back; latched ones (Mono, deck keys) stay a little lower and their lamp warms up and fades like a bulb; the transport keys (REC red, STOP blue, names printed under them) do the same.

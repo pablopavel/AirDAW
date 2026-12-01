@@ -1,7 +1,7 @@
 // Plugins panel (mockup #up): the Airwindows library AirDAW runs, updates from the repo's releases, roll back,
 // update-check schedule, older versions in the picker.
 //
-// Library builds live in %APPDATA%/AirDAW/airwindows/<build>/ (AirwindowsFX.dll + manifest.json). Settings:
+// Library builds live in <AirDAW data>/airwindows/<build>/ (the library file + manifest.json). Settings:
 //   plugins.active    build loaded at launch ("" = the built-in copy)
 //   plugins.previous  earlier active builds, newest last (Roll back)
 // Nothing is downloaded or installed unless the user presses "Install update"; a new build activates at the next
@@ -15,6 +15,20 @@
 namespace ui {
 
 namespace pluginlib {
+// The library file and the release assets for this system (the workflow publishes one zip + manifest per system).
+#if JUCE_WINDOWS
+inline constexpr const char* kLibFile = "AirwindowsFX.dll";
+inline constexpr const char* kZipAsset = "AirwindowsFX-win64.zip";
+inline constexpr const char* kManifestAsset = "manifest.json";
+#elif JUCE_MAC
+inline constexpr const char* kLibFile = "libAirwindowsFX.dylib";
+inline constexpr const char* kZipAsset = "AirwindowsFX-macos.zip";
+inline constexpr const char* kManifestAsset = "manifest-macos.json";
+#else
+inline constexpr const char* kLibFile = "libAirwindowsFX.so";
+inline constexpr const char* kZipAsset = "AirwindowsFX-linux-x64.zip";
+inline constexpr const char* kManifestAsset = "manifest-linux-x64.json";
+#endif
 juce::File root();  // %APPDATA%/AirDAW/airwindows
 void setRoot(const juce::File& f);  // test snapshots keep their builds elsewhere
 // Startup: load the active build (before any effect is created). Returns "" or why the built-in copy is used.

@@ -1,5 +1,5 @@
-// MP3 and AAC (.m4a) files through Windows' own Media Foundation encoders (Windows 8 and later); no extra
-// software to install. 16-bit stereo PCM in; 44.1 or 48 kHz.
+// MP3 and AAC (.m4a) files. Windows: its own Media Foundation encoders (Windows 8 and later). macOS: afconvert (part
+// of macOS) for AAC; lame or ffmpeg (Homebrew) for MP3. Linux: lame or ffmpeg if installed. 16-bit stereo PCM in.
 #pragma once
 #include <juce_core/juce_core.h>
 #include <cstdint>

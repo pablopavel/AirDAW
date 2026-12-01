@@ -1,4 +1,5 @@
 #include "PluginCatalog.h"
+#include "AppPaths.h"
 
 PluginCatalog& PluginCatalog::get() { static PluginCatalog c; return c; }
 
@@ -6,7 +7,7 @@ PluginCatalog::PluginCatalog() : juce::Thread("VST3 scan") { load(); }
 PluginCatalog::~PluginCatalog() { stopThread(4000); }
 
 juce::File PluginCatalog::dir() {
-  auto d = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("AirDAW");
+  auto d = airdawDataDir();
   d.createDirectory();
   return d;
 }

@@ -444,7 +444,7 @@ void paintDialVu(juce::Graphics& g, Rectangle<float> b, const juce::String& word
       tick(p, 3.5f * s, 0.8f * s, p > 0.709f ? red : ink.withAlpha(0.8f));
     }
     const float dbs[] = {-20.f, -10.f, -7.f, -5.f, -3.f, -2.f, -1.f, 0.f, 1.f, 2.f, 3.f};
-    const auto font = juce::Font(juce::FontOptions("Georgia", 7.5f * s, juce::Font::bold));
+    const auto font = juce::Font(juce::FontOptions(Theme::face("Georgia"), 7.5f * s, juce::Font::bold));
     g.setFont(font);
     float lastEdge = -1e9f;
     for (float db : dbs) {
@@ -458,7 +458,7 @@ void paintDialVu(juce::Graphics& g, Rectangle<float> b, const juce::String& word
       g.setColour(db > 0.f ? red : ink);
       g.drawText(txt, Rectangle<float>(tw + 4.f, 9.f * s).withCentre(pt), juce::Justification::centred, false);
     }
-    g.setFont(juce::Font(juce::FontOptions("Georgia", 9.f * s, juce::Font::bold)));
+    g.setFont(juce::Font(juce::FontOptions(Theme::face("Georgia"), 9.f * s, juce::Font::bold)));
     if (s >= 1.15f) {  // the - and + at the ends (no room on small meters)
     g.setColour(ink);
     g.drawText(juce::String(juce::CharPointer_UTF8("\xe2\x88\x92")), Rectangle<float>(10.f * s, 10.f * s).withCentre(pv.getPointOnCircumference(Rs + 4.f * s, ang(0.f) - 0.13f)),
@@ -468,12 +468,12 @@ void paintDialVu(juce::Graphics& g, Rectangle<float> b, const juce::String& word
     }
     // the printing: the maker's line and the big word
     g.setColour(ink.withAlpha(0.9f));
-    g.setFont(Theme::spaced(juce::Font(juce::FontOptions("Bahnschrift", 4.2f * s, juce::Font::bold)), 0.18f));
+    g.setFont(Theme::spaced(juce::Font(juce::FontOptions(Theme::face("Bahnschrift"), 4.2f * s, juce::Font::bold)), 0.18f));
     g.drawText("AIRDAW", Rectangle<float>(w.getX(), box.getY() + 29.f * s, w.getWidth(), 4.5f * s), juce::Justification::centred, false);
-    g.setFont(Theme::spaced(juce::Font(juce::FontOptions("Bahnschrift Condensed", 15.f * s, juce::Font::bold)), 0.04f));
+    g.setFont(Theme::spaced(juce::Font(juce::FontOptions(Theme::face("Bahnschrift Condensed"), 15.f * s, juce::Font::bold)), 0.04f));
     g.drawText(word.toUpperCase(), Rectangle<float>(w.getX(), box.getY() + 33.f * s, w.getWidth(), 14.f * s), juce::Justification::centred, false);
     if (s >= 0.95f) {  // the small print plate
-      g.setFont(juce::Font(juce::FontOptions("Bahnschrift", 3.6f * s, juce::Font::bold)));
+      g.setFont(juce::Font(juce::FontOptions(Theme::face("Bahnschrift"), 3.6f * s, juce::Font::bold)));
       g.drawText("TYPE VU-1", Rectangle<float>(w.getX() + 3.f * s, box.getY() + 52.f * s, 30.f * s, 4.f * s), juce::Justification::left, false);
       g.drawText(juce::String(juce::CharPointer_UTF8("0 VU = \xe2\x88\x92" "18 dBFS")), Rectangle<float>(w.getRight() - 33.f * s, box.getY() + 52.f * s, 30.f * s, 4.f * s),
                  juce::Justification::right, false);
@@ -727,7 +727,7 @@ void paintLampVu(juce::Graphics& g, Rectangle<float> b, const juce::String& word
   Path band; band.addCentredArc(pv.x, pv.y, Rs - 5.2f * s, Rs - 5.2f * s, 0.f, ang(pOfDb(0.f)), ang(1.f), true);
   g.setColour(red); g.strokePath(band, PathStrokeType(2.4f * s));
   const float dbs[] = {-20.f, -10.f, -7.f, -5.f, -3.f, -2.f, -1.f, 0.f, 1.f, 2.f, 3.f};
-  const auto font = juce::Font(juce::FontOptions("Georgia", 7.f * s, juce::Font::plain));
+  const auto font = juce::Font(juce::FontOptions(Theme::face("Georgia"), 7.f * s, juce::Font::plain));
   g.setFont(font);
   float lastEdge = -1e9f;
   for (float db : dbs) {
@@ -747,11 +747,11 @@ void paintLampVu(juce::Graphics& g, Rectangle<float> b, const juce::String& word
     g.fillEllipse(Rectangle<float>(1.1f * s, 1.1f * s).withCentre(pv.getPointOnCircumference(Rs - 9.f * s, ang(p))));
   }
   g.setColour(ink);
-  g.setFont(juce::Font(juce::FontOptions("Georgia", 10.f * s, juce::Font::bold | juce::Font::italic)));
+  g.setFont(juce::Font(juce::FontOptions(Theme::face("Georgia"), 10.f * s, juce::Font::bold | juce::Font::italic)));
   g.drawText(word.toUpperCase(), Rectangle<float>(w.getX(), w.getY() + w.getHeight() * 0.5f, w.getWidth(), 11.f * s), juce::Justification::centred, false);
   const float uw = juce::GlyphArrangement::getStringWidth(g.getCurrentFont(), word.toUpperCase());
   g.fillRect(w.getCentreX() - uw * 0.5f, w.getY() + w.getHeight() * 0.5f + 11.f * s, uw, 0.7f * s);  // underlined, like the old makers' marks
-  g.setColour(red); g.setFont(juce::Font(juce::FontOptions("Georgia", 9.f * s, juce::Font::bold)));
+  g.setColour(red); g.setFont(juce::Font(juce::FontOptions(Theme::face("Georgia"), 9.f * s, juce::Font::bold)));
   g.drawText("VU", Rectangle<float>(w.getRight() - 18.f * s, w.getBottom() - 12.f * s, 16.f * s, 10.f * s), juce::Justification::centred, false);
   // the needle: thin and black, its shadow falling on the lit face
   const float a = ang(juce::jlimit(-0.03f, 1.05f, pOfDb(lv * 23.f - 20.f)));
@@ -1084,7 +1084,7 @@ void drawTapeLabel(juce::Graphics& g, Rectangle<float> r, const juce::String& te
     g.setColour(Colour(0xff6a5530).withAlpha(0.12f)); g.fillRect(tp.withTop(tp.getBottom() - 3.f));
   }
   g.setColour(Colour(0xff15131c));  // marker
-  g.setFont(juce::Font(juce::FontOptions("Ink Free", juce::jmin(16.f, tp.getHeight() * 0.85f), juce::Font::bold)));
+  g.setFont(juce::Font(juce::FontOptions(Theme::face("Ink Free"), juce::jmin(16.f, tp.getHeight() * 0.85f), juce::Font::bold)));
   g.drawFittedText(text, tp.withTrimmedLeft(leftInset).reduced(3.f, 0.f).toNearestInt(), juce::Justification::centred, 1, 0.75f);
 }
 
@@ -1125,7 +1125,7 @@ void drawDeadAirSticker(juce::Graphics& g, Point<float> c, float R) {
     g.setColour(Colour(0xfff0e6c8).withAlpha(0.7f)); g.fillPath(bolt);
     g.setColour(Colour(0xff2a2030).withAlpha(0.55f)); g.strokePath(bolt, PathStrokeType(0.7f));
     g.setColour(Colour(0xff2a2030).withAlpha(0.65f));
-    g.setFont(Theme::spaced(juce::Font(juce::FontOptions("Georgia", R * 0.24f, juce::Font::bold)), 0.08f));
+    g.setFont(Theme::spaced(juce::Font(juce::FontOptions(Theme::face("Georgia"), R * 0.24f, juce::Font::bold)), 0.08f));
     Path txt; juce::GlyphArrangement ga;
     ga.addCurtailedLineOfText(g.getCurrentFont(), "DEAD AIR", c.x - R * 0.62f, c.y - R * 0.62f, R * 1.3f, false);
     ga.draw(g);
@@ -1158,7 +1158,7 @@ void drawPriceSticker(juce::Graphics& g, Point<float> c, float R) {
   Path lift; lift.addCentredArc(c.x, c.y, R, R, 0.f, 2.2f, 3.0f, true); lift.lineTo(c.getPointOnCircumference(R * 0.7f, 2.6f)); lift.closeSubPath();
   g.setColour(Colour(0xfff2e2c8)); g.fillPath(lift);  // the curling edge shows the paper back
   g.setColour(Colour(0xff1a1414));
-  g.setFont(juce::Font(juce::FontOptions("Ink Free", R * 1.05f, juce::Font::bold)));
+  g.setFont(juce::Font(juce::FontOptions(Theme::face("Ink Free"), R * 1.05f, juce::Font::bold)));
   g.drawText("$5", Rectangle<float>(2.f * R, 2.f * R).withCentre(c.translated(-R * 0.05f, -R * 0.05f)), juce::Justification::centred, false);
 }
 

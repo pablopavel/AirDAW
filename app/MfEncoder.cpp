@@ -117,14 +117,84 @@ bool MfEncoder::available(bool aac) {
   return SUCCEEDED(hr) && n > 0;
 }
 
-#else  // other systems: not available yet
+#else  // macOS / Linux: the audio goes to a temporary WAV, then the system's encoder turns it into the file
 
-struct MfEncoder::Impl {};
+namespace {
+juce::File findTool(const char* name) {
+  for (const char* dir : {"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"}) {
+    const juce::File f(juce::String(dir) + "/" + name);
+    if (f.existsAsFile()) return f;
+  }
+  return {};
+}
+juce::File aacTool() {
+#if JUCE_MAC
+  if (auto f = findTool("afconvert"); f.existsAsFile()) return f;
+#endif
+  return findTool("ffmpeg");
+}
+juce::File mp3Tool() { if (auto f = findTool("lame"); f.existsAsFile()) return f; return findTool("ffmpeg"); }
+void le32(juce::OutputStream& o, juce::uint32 v) { o.writeInt((int)v); }
+}  // namespace
+
+struct MfEncoder::Impl {
+  juce::File out, tmp;
+  bool aac = false;
+  int sampleRate = 44100, kbps = 192;
+  std::unique_ptr<juce::FileOutputStream> s;
+  juce::int64 frames = 0;
+};
 MfEncoder::MfEncoder() : d_(std::make_unique<Impl>()) {}
-MfEncoder::~MfEncoder() = default;
-bool MfEncoder::open(const juce::File&, bool, int, int, juce::String& e) { e = "MP3 / AAC export needs Windows"; return false; }
-bool MfEncoder::write(const int16_t*, int) { return false; }
-bool MfEncoder::close(juce::String&) { return false; }
-bool MfEncoder::available(bool) { return false; }
+MfEncoder::~MfEncoder() { if (d_->s) { d_->s.reset(); d_->tmp.deleteFile(); } }
+
+bool MfEncoder::open(const juce::File& out, bool aac, int sampleRate, int kbps, juce::String& error) {
+  if (!(aac ? aacTool() : mp3Tool()).existsAsFile()) {
+#if JUCE_MAC
+    error = aac ? "AAC export needs afconvert (part of macOS)" : "MP3 export needs lame or ffmpeg (Homebrew: brew install lame)";
+#else
+    error = aac ? "AAC export needs ffmpeg (install it with your package manager)" : "MP3 export needs lame or ffmpeg (install one with your package manager)";
+#endif
+    return false;
+  }
+  d_->out = out; d_->aac = aac; d_->sampleRate = sampleRate; d_->kbps = kbps; d_->frames = 0;
+  d_->tmp = juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("airdaw-encode", ".wav");
+  d_->s = std::make_unique<juce::FileOutputStream>(d_->tmp);
+  if (!d_->s->openedOk()) { error = "could not write " + d_->tmp.getFullPathName(); d_->s.reset(); return false; }
+  auto& o = *d_->s;  // a 16-bit stereo WAV header; the sizes are filled in at close()
+  o.write("RIFF", 4); le32(o, 0); o.write("WAVE", 4);
+  o.write("fmt ", 4); le32(o, 16); o.writeShort(1); o.writeShort(2); le32(o, (juce::uint32)sampleRate);
+  le32(o, (juce::uint32)sampleRate * 4u); o.writeShort(4); o.writeShort(16);
+  o.write("data", 4); le32(o, 0);
+  return true;
+}
+
+bool MfEncoder::write(const int16_t* interleaved, int frames) {
+  if (!d_->s) return false;
+  d_->frames += frames;
+  return d_->s->write(interleaved, (size_t)frames * 4);  // the platforms here are all little-endian
+}
+
+bool MfEncoder::close(juce::String& error) {
+  if (!d_->s) { error = "the encoder was not open"; return false; }
+  const auto bytes = (juce::uint32)(d_->frames * 4);
+  d_->s->setPosition(4); le32(*d_->s, 36u + bytes);
+  d_->s->setPosition(40); le32(*d_->s, bytes);
+  d_->s->flush(); d_->s.reset();
+  const auto tool = d_->aac ? aacTool() : mp3Tool();
+  const auto name = tool.getFileName();
+  const auto in = d_->tmp.getFullPathName(), out = d_->out.getFullPathName(), k = juce::String(d_->kbps);
+  juce::StringArray args{tool.getFullPathName()};
+  if (name == "afconvert") args.addArray({"-f", "m4af", "-d", "aac", "-b", juce::String(d_->kbps * 1000), in, out});
+  else if (name == "lame") args.addArray({"--quiet", "-b", k, in, out});
+  else args.addArray({"-y", "-loglevel", "error", "-i", in, "-c:a", d_->aac ? "aac" : "libmp3lame", "-b:a", k + "k", out});
+  d_->out.deleteFile();
+  juce::ChildProcess p;
+  bool ok = p.start(args, juce::ChildProcess::wantStdErr) && p.waitForProcessToFinish(30 * 60 * 1000) && p.getExitCode() == 0 && d_->out.existsAsFile();
+  if (!ok) { const auto msg = p.readAllProcessOutput().trim(); error = name + " could not encode the file" + (msg.isNotEmpty() ? ": " + msg.substring(0, 200) : juce::String()); }
+  d_->tmp.deleteFile();
+  return ok;
+}
+
+bool MfEncoder::available(bool aac) { return (aac ? aacTool() : mp3Tool()).existsAsFile(); }
 
 #endif

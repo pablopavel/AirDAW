@@ -1,5 +1,6 @@
 #include "PluginsPanel.h"
 #include "../PluginCatalog.h"
+#include "../AppPaths.h"
 #include <thread>
 #include "airdaw/fx_host.h"
 #include "airdaw/fx_library.h"
@@ -16,7 +17,7 @@ juce::DynamicLibrary& dll() { static auto* d = new juce::DynamicLibrary(); retur
 
 juce::File root() {
   if (rootOverride() != juce::File()) return rootOverride();
-  return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("AirDAW").getChildFile("airwindows");
+  return airdawDataDir().getChildFile("airwindows");
 }
 void setRoot(const juce::File& f) { rootOverride() = f; }
 
@@ -24,7 +25,7 @@ juce::String activate(juce::PropertiesFile& p) {
   juce::String err;
   const auto build = p.getValue("plugins.active");
   if (build.isNotEmpty()) {
-    const auto dir = root().getChildFile(build), file = dir.getChildFile("AirwindowsFX.dll");
+    const auto dir = root().getChildFile(build), file = dir.getChildFile(kLibFile);
     const auto man = juce::JSON::parse(dir.getChildFile("manifest.json"));
     if (!file.existsAsFile()) err = "build " + build + " is missing";
     else if (man["sha256"].toString().compareIgnoreCase(juce::SHA256(file).toHexString()) != 0) err = "build " + build + " failed its checksum";
@@ -175,8 +176,8 @@ void PluginsPanel::check() {
           if ((bool)rel["draft"] || !rel["tag_name"].toString().startsWith("airwindows-")) continue;
           if (auto* assets = rel["assets"].getArray())
             for (auto& a : *assets) {
-              if (a["name"].toString() == "manifest.json") r.manifestUrl = a["browser_download_url"].toString();
-              if (a["name"].toString() == "AirwindowsFX-win64.zip") r.zipUrl = a["browser_download_url"].toString();
+              if (a["name"].toString() == pluginlib::kManifestAsset) r.manifestUrl = a["browser_download_url"].toString();
+              if (a["name"].toString() == pluginlib::kZipAsset) r.zipUrl = a["browser_download_url"].toString();
             }
           if (r.manifestUrl.isNotEmpty() && r.zipUrl.isNotEmpty()) { r.tag = rel["tag_name"].toString(); found = true; break; }
           r = Release();
@@ -244,7 +245,7 @@ void PluginsPanel::install() {
     if (err.isEmpty()) {  // unpack beside the other builds, verify, then move into place
       part.deleteRecursively(); part.createDirectory();
       juce::ZipFile zip(zipFile);
-      const auto dllFile = part.getChildFile("AirwindowsFX.dll");
+      const auto dllFile = part.getChildFile(pluginlib::kLibFile);
       if (zip.getNumEntries() == 0 || zip.uncompressTo(part).failed() || !dllFile.existsAsFile()) err = "the download is not a valid plugin library";
       else {
         prog->store(0.95f);
@@ -278,7 +279,7 @@ void PluginsPanel::rollBack() {
   juce::String target;  // "" = built in
   while (!prev.isEmpty()) {  // the most recent earlier build that is still on disk
     const auto t = prev[prev.size() - 1]; prev.remove(prev.size() - 1);
-    if (t == "builtin" || pluginlib::root().getChildFile(t).getChildFile("AirwindowsFX.dll").existsAsFile()) { target = t == "builtin" ? juce::String() : t; break; }
+    if (t == "builtin" || pluginlib::root().getChildFile(t).getChildFile(pluginlib::kLibFile).existsAsFile()) { target = t == "builtin" ? juce::String() : t; break; }
   }
   ctx_.props.setValue("plugins.previous", prev.joinIntoString("\n"));
   ctx_.props.setValue("plugins.active", target);

@@ -675,10 +675,30 @@ juce::Font Theme::uiFont(float h, bool bold) {
   const char* name = t == "industrial" ? "Bahnschrift" : t == "condensed" ? "Bahnschrift Condensed"
                    : t == "grotesque" ? "Franklin Gothic Medium" : t == "geometric" ? "Trebuchet MS"
                    : t == "typewriter" ? "Courier New" : t == "engraved" ? "Georgia" : t == "label" ? "Ink Free" : "Segoe UI";
-  return juce::Font(juce::FontOptions(name, h, bold ? juce::Font::bold : juce::Font::plain));
+  return juce::Font(juce::FontOptions(face(name), h, bold ? juce::Font::bold : juce::Font::plain));
+}
+juce::String Theme::face(const juce::String& n) {
+#if JUCE_MAC
+  if (n == "Bahnschrift") return "DIN Alternate";
+  if (n == "Bahnschrift Condensed") return "DIN Condensed";
+  if (n == "Segoe UI") return "Helvetica Neue";
+  if (n == "Consolas") return "Menlo";
+  if (n == "Franklin Gothic Medium") return "Avenir Next Condensed";
+  if (n == "Ink Free") return "Noteworthy";
+  return n;  // Georgia, Trebuchet MS, Courier New ship with macOS
+#elif JUCE_LINUX || JUCE_BSD
+  if (n == "Bahnschrift" || n == "Segoe UI" || n == "Trebuchet MS" || n == "Ink Free") return "DejaVu Sans";
+  if (n == "Bahnschrift Condensed" || n == "Franklin Gothic Medium") return "DejaVu Sans Condensed";
+  if (n == "Consolas") return "DejaVu Sans Mono";
+  if (n == "Courier New") return "Liberation Mono";
+  if (n == "Georgia") return "DejaVu Serif";
+  return n;
+#else
+  return n;
+#endif
 }
 juce::Font Theme::monoFont(float h, bool bold) {
-  return juce::Font(juce::FontOptions("Consolas", h, bold ? juce::Font::bold : juce::Font::plain));
+  return juce::Font(juce::FontOptions(Theme::face("Consolas"), h, bold ? juce::Font::bold : juce::Font::plain));
 }
 
 juce::String dbText(float db, int decimals) {

@@ -141,6 +141,9 @@ class Theme : public juce::ChangeBroadcaster {
   // out past round corners), fading out by the middle.
   void drawTopRim(juce::Graphics& g, juce::Rectangle<float> r, float corner, juce::Colour col) const;
 
+  // The typeface to ask for: the Windows face names used across the UI, mapped to look-alikes that ship with macOS
+  // (and common Linux fonts) elsewhere.
+  static juce::String face(const juce::String& windowsName);
   static juce::Font uiFont(float h, bool bold = false);
   static juce::Font monoFont(float h, bool bold = true);
   static juce::Font spaced(juce::Font f, float kerning) { return f.withExtraKerningFactor(kerning); }

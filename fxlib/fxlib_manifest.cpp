@@ -20,8 +20,15 @@ static std::string esc(const char* s) {
 int main(int argc, char** argv) {
   const AwlApi* a = airdaw_fxlib();
   if (!a || a->apiVersion != airdaw::kFxLibApi || a->count() <= 0) { std::fprintf(stderr, "bad library\n"); return 1; }
-  std::printf("{\n  \"format\": \"airdaw-fxlib\",\n  \"api\": %d,\n  \"build\": \"%s\",\n  \"file\": \"AirwindowsFX.dll\",\n  \"sha256\": \"%s\",\n  \"effects\": [",
-              a->apiVersion, esc(a->buildId).c_str(), argc > 1 ? esc(argv[1]).c_str() : "");
+#if defined(_WIN32)
+  const char* file = "AirwindowsFX.dll";
+#elif defined(__APPLE__)
+  const char* file = "libAirwindowsFX.dylib";
+#else
+  const char* file = "libAirwindowsFX.so";
+#endif
+  std::printf("{\n  \"format\": \"airdaw-fxlib\",\n  \"api\": %d,\n  \"build\": \"%s\",\n  \"file\": \"%s\",\n  \"sha256\": \"%s\",\n  \"effects\": [",
+              a->apiVersion, esc(a->buildId).c_str(), file, argc > 1 ? esc(argv[1]).c_str() : "");
   for (int i = 0; i < a->count(); ++i) std::printf("%s\"%s\"", i ? ", " : "", esc(a->name(i)).c_str());
   std::printf("]\n}\n");
   return 0;

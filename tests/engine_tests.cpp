@@ -13,6 +13,8 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <dlfcn.h>
 #endif
 #include "airdaw/engine.h"
 #include "airdaw/fx_library.h"
@@ -478,10 +480,16 @@ static void testMonitor() {
 static void testFxLibrary() {
   const AwlApi& b = builtinFxLibrary();
   CHECK(b.apiVersion == kFxLibApi && b.count() > 400 && std::string(b.buildId).size() > 4, "built-in library: %d effects, build '%s'", b.count(), b.buildId);
-#if defined(_WIN32) && defined(AIRDAW_FXLIB_PATH)
+#if defined(AIRDAW_FXLIB_PATH)
+#ifdef _WIN32
   HMODULE h = LoadLibraryA(AIRDAW_FXLIB_PATH);
   CHECK(h != nullptr, "load %s", AIRDAW_FXLIB_PATH); if (!h) return;
   auto entry = reinterpret_cast<const AwlApi* (*)()>(GetProcAddress(h, kFxLibEntryPoint));
+#else
+  void* h = dlopen(AIRDAW_FXLIB_PATH, RTLD_NOW | RTLD_LOCAL);
+  CHECK(h != nullptr, "load %s (%s)", AIRDAW_FXLIB_PATH, h ? "" : dlerror()); if (!h) return;
+  auto entry = reinterpret_cast<const AwlApi* (*)()>(dlsym(h, kFxLibEntryPoint));
+#endif
   const AwlApi* d = entry ? entry() : nullptr;
   CHECK(d && d != &b && d->apiVersion == kFxLibApi && d->count() == b.count() && std::string(d->buildId) == b.buildId,
         "the DLL has the same build and effects (%d)", d ? d->count() : -1);

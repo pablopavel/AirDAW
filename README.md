@@ -5,6 +5,17 @@ Lightweight open-source DAW built around the Airwindows effects. License: AGPLv3
 [`dist/AirDAW-win64.zip`](dist/AirDAW-win64.zip): unzip anywhere and run `AirDAW.exe` (64-bit Windows 10/11; nothing to install,
 ASIO and WASAPI built in). It is not code-signed, so Windows SmartScreen may ask once: "More info" > "Run anyway".
 
+## Download (macOS, Linux)
+Built by GitHub Actions ([`.github/workflows/build.yml`](.github/workflows/build.yml)) and published with each release.
+- **macOS** 10.15 or later, Apple silicon and Intel (`AirDAW-macOS.zip`): unzip and move `AirDAW.app` to Applications. It
+  is not signed with an Apple developer certificate, so macOS blocks the first launch: open it once, then System Settings >
+  Privacy & Security > "Open Anyway" (or in Terminal: `xattr -dr com.apple.quarantine /Applications/AirDAW.app`). Allow
+  the microphone when asked, or recordings are silent. AAC export uses macOS's own encoder; MP3 needs `brew install lame`.
+- **Linux** x64 (`AirDAW-linux-x64.tar.gz`): unpack and run `AirDAW/AirDAW`. Needs ALSA (and JACK if you use it),
+  FreeType and fontconfig, present on most desktops. MP3 / AAC export uses `lame` or `ffmpeg` if installed.
+- Not on macOS / Linux yet: capturing system audio (use a loopback device such as BlackHole on macOS, or a PipeWire /
+  PulseAudio monitor source on Linux, as an input instead); ASIO is Windows-only (macOS uses Core Audio, Linux ALSA / JACK).
+
 ## Layout
 - `core/`   audio engine, Airwindows host, sessions, recording, export, loudness analysis (no GUI / audio-driver dependency; builds and tests headless)
 - `app/`    the JUCE application: deck, mixer, insert panel, meter dock / reference suite, Listen mode, Display and Plugins panels, MIDI Learn
@@ -21,6 +32,9 @@ Windows (Visual Studio 2022 or newer, x64 Native Tools prompt): see [docs/WINDOW
     cmake --build build && build\engine_tests.exe
 
 Without `--recursive`, `setup_third_party.sh` fetches airwin2rack and JUCE. The app is `build/AirDAW_artefacts/Release/AirDAW.exe`.
+
+macOS (Xcode command line tools, CMake, Ninja) and Linux (GCC or Clang, CMake, Ninja, and the ALSA / JACK / X11 / FreeType /
+fontconfig development packages listed in the workflow): the same commands without `-DAIRDAW_ASIO_SDK`.
 
 ## Status
 Runs on Windows 11 with ASIO (tested with a Black Lion Revolution 2x2 at 96 kHz / 64 samples).

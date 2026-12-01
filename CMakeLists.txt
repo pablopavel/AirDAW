@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 cmake_policy(SET CMP0091 NEW)
+# macOS: runs on 10.15 (Catalina) and later; the release workflow builds one app for Intel and Apple silicon.
+set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Oldest macOS to run on")
 # Airwindows Consolidated is built against the static MSVC runtime; use it everywhere to avoid link mismatches.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 project(AirDAW VERSION 0.1.0 LANGUAGES C CXX)
@@ -37,7 +39,7 @@ airdaw_add_fxlib(${CMAKE_CURRENT_SOURCE_DIR} "${AIRDAW_FXLIB_BUILD}")
 option(AIRDAW_BUILD_TESTS "Build headless engine tests" ON)
 if(AIRDAW_BUILD_TESTS)
   add_executable(engine_tests tests/engine_tests.cpp)
-  target_link_libraries(engine_tests PRIVATE airdaw_core)
+  target_link_libraries(engine_tests PRIVATE airdaw_core ${CMAKE_DL_LIBS})
   add_dependencies(engine_tests airwindows_fxlib)  # the tests load the DLL and compare it with the built-in copy
   target_compile_definitions(engine_tests PRIVATE AIRDAW_FXLIB_PATH="$<TARGET_FILE:airwindows_fxlib>")
   # main() holds ~40 test engines (~34 KB each) in separate blocks; MSVC gives most their own stack
@@ -58,7 +60,9 @@ if(AIRDAW_BUILD_APP)
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon/AirDAW-512.png" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon/AirDAW-32.png")
     set(AIRDAW_ICON_ARGS ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon/AirDAW-512.png" ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon/AirDAW-32.png")
   endif()
-  juce_add_gui_app(AirDAW PRODUCT_NAME "AirDAW" COMPANY_NAME "trashmannightcrawler" ${AIRDAW_ICON_ARGS})
+  juce_add_gui_app(AirDAW PRODUCT_NAME "AirDAW" COMPANY_NAME "trashmannightcrawler" ${AIRDAW_ICON_ARGS}
+    BUNDLE_ID "com.airdaw.app"
+    MICROPHONE_PERMISSION_ENABLED TRUE MICROPHONE_PERMISSION_TEXT "AirDAW records from your audio interface and microphone.")
   target_sources(AirDAW PRIVATE app/Main.cpp app/MainComponent.cpp app/MainComponent.h app/AudioBridge.h app/Platform.cpp app/Vst3Insert.h app/PluginWindow.h
     app/ui/Theme.cpp app/ui/Hardware.cpp app/ui/AirLookAndFeel.cpp app/ui/Widgets.cpp app/ui/Strip.cpp app/ui/Mixer.cpp app/ui/Deck.cpp
     app/ui/Overview.cpp app/ui/InsertPanel.cpp app/ui/DisplayPanel.cpp app/ui/TakesBar.cpp app/ui/AppIcon.cpp

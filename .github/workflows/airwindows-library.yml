@@ -1,7 +1,8 @@
-# Builds AirwindowsFX.dll from the newest Airwindows Consolidated (github.com/baconpaul/airwin2rack) and publishes
-# it as a release ("airwindows-<date>-<commit>") that AirDAW's Plugins panel can install. Nothing is installed on
-# anyone's machine by this workflow: AirDAW only downloads a build when its user presses "Install update".
-# Runs weekly and on demand; skips when that Airwindows build has already been released.
+# Builds the Airwindows plugin library from the newest Airwindows Consolidated (github.com/baconpaul/airwin2rack) for
+# Windows (AirwindowsFX.dll), macOS (libAirwindowsFX.dylib, Apple silicon + Intel) and Linux (libAirwindowsFX.so) and
+# publishes them as one release ("airwindows-<date>-<commit>") that AirDAW's Plugins panel can install: one zip and one
+# manifest per system. Nothing is installed on anyone's machine by this workflow: AirDAW only downloads a build when
+# its user presses "Install update". Runs weekly and on demand; skips when that Airwindows build is already released.
 name: Airwindows plugin library
 
 on:
@@ -13,66 +14,109 @@ on:
         description: Rebuild and replace the release even if this Airwindows build was already published
         type: boolean
         default: false
+      dry_run:
+        description: Build and check only, publish nothing
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      build_id: ${{ steps.id.outputs.build_id }}
+      tag: ${{ steps.id.outputs.tag }}
+      exists: ${{ steps.id.outputs.exists }}
+      skip: ${{ steps.id.outputs.skip }}
+    steps:
+      - name: Newest Airwindows Consolidated, already released?
+        id: id
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth 1 https://github.com/baconpaul/airwin2rack airwin2rack-src
+          id=$(git -C airwin2rack-src log -1 --format=%cd-%h --date=format:%Y.%m.%d)
+          echo "build_id=$id" >> $GITHUB_OUTPUT
+          echo "tag=airwindows-$id" >> $GITHUB_OUTPUT
+          if gh release view "airwindows-$id" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then exists=true; else exists=false; fi
+          echo "exists=$exists" >> $GITHUB_OUTPUT
+          if [ "$exists" = true ] && [ "${{ inputs.force }}" != true ] && [ "${{ inputs.dry_run }}" != true ]; then echo "skip=true" >> $GITHUB_OUTPUT; echo "already released"; else echo "skip=false" >> $GITHUB_OUTPUT; fi
+          echo "Airwindows build $id"
+
   build:
-    runs-on: windows-latest
+    needs: check
+    if: needs.check.outputs.skip != 'true'
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            lib: AirwindowsFX.dll
+            zip: AirwindowsFX-win64.zip
+            manifest: manifest.json
+          - os: macos-14
+            lib: libAirwindowsFX.dylib
+            zip: AirwindowsFX-macos.zip
+            manifest: manifest-macos.json
+          - os: ubuntu-22.04
+            lib: libAirwindowsFX.so
+            zip: AirwindowsFX-linux-x64.zip
+            manifest: manifest-linux-x64.json
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
 
-      - name: Get the newest Airwindows Consolidated
-        shell: pwsh
-        run: |
-          git clone --depth 1 https://github.com/baconpaul/airwin2rack airwin2rack-src
-          $id = git -C airwin2rack-src log -1 --format=%cd-%h --date=format:%Y.%m.%d
-          "BUILD_ID=$id" >> $env:GITHUB_ENV
-          "TAG=airwindows-$id" >> $env:GITHUB_ENV
-          Write-Host "Airwindows build $id"
+      - name: Newest Airwindows Consolidated
+        shell: bash
+        run: git clone --depth 1 https://github.com/baconpaul/airwin2rack airwin2rack-src
 
-      - name: Already released?
-        id: check
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Build
+        shell: bash
         run: |
-          gh release view $env:TAG --repo $env:GITHUB_REPOSITORY *> $null
-          $exists = $LASTEXITCODE -eq 0
-          "exists=$($exists.ToString().ToLower())" >> $env:GITHUB_OUTPUT
-          if ($exists -and '${{ inputs.force }}' -ne 'true') { "skip=true" >> $env:GITHUB_OUTPUT; Write-Host "$env:TAG is already released" }
-          else { "skip=false" >> $env:GITHUB_OUTPUT }
-          exit 0
-
-      - name: Build AirwindowsFX.dll
-        if: steps.check.outputs.skip != 'true'
-        shell: pwsh
-        run: |
-          # No -G: CMake picks the newest Visual Studio on the runner (the images move to new versions).
-          cmake -S fxlib -B build-fxlib -A x64 -DAIRWIN2RACK_DIR="$pwd/airwin2rack-src" -DAIRDAW_FXLIB_BUILD="$env:BUILD_ID"
+          extra=""
+          if [ "$RUNNER_OS" = "Windows" ]; then extra="-A x64"; fi   # no -G: the newest Visual Studio on the runner
+          if [ "$RUNNER_OS" = "macOS" ]; then extra="-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15"; fi
+          if [ "$RUNNER_OS" = "Linux" ]; then extra="-DCMAKE_BUILD_TYPE=Release"; fi
+          cmake -S fxlib -B build-fxlib $extra -DAIRWIN2RACK_DIR="$PWD/airwin2rack-src" -DAIRDAW_FXLIB_BUILD="${{ needs.check.outputs.build_id }}"
           cmake --build build-fxlib --config Release --parallel
 
       - name: Package (manifest with SHA-256 and effect list)
-        if: steps.check.outputs.skip != 'true'
-        shell: pwsh
+        shell: bash
         run: |
-          $out = "build-fxlib/Release"
-          $sha = (Get-FileHash "$out/AirwindowsFX.dll" -Algorithm SHA256).Hash.ToLower()
-          # The manifest tool loads the DLL, so a broken build fails here instead of being published.
-          & "$out/airwindows_fxlib_manifest.exe" $sha | Out-File -Encoding utf8NoBOM manifest.json
-          if ($LASTEXITCODE -ne 0) { throw "manifest tool failed" }
-          Get-Content manifest.json -TotalCount 6
-          New-Item -ItemType Directory pkg | Out-Null
-          Copy-Item "$out/AirwindowsFX.dll", manifest.json pkg/
-          Compress-Archive -Path pkg/* -DestinationPath AirwindowsFX-win64.zip
+          out=build-fxlib; [ "$RUNNER_OS" = "Windows" ] && out=build-fxlib/Release
+          if [ "$RUNNER_OS" = "macOS" ]; then codesign --force -s - "$out/${{ matrix.lib }}"; fi
+          if [ "$RUNNER_OS" = "macOS" ]; then sha=$(shasum -a 256 "$out/${{ matrix.lib }}" | cut -d' ' -f1); else sha=$(sha256sum "$out/${{ matrix.lib }}" | cut -d' ' -f1); fi
+          # The manifest tool loads the library, so a broken build fails here instead of being published.
+          "$out/airwindows_fxlib_manifest" "$sha" > manifest.json
+          head -6 manifest.json
+          mkdir pkg && cp "$out/${{ matrix.lib }}" manifest.json pkg/
+          if [ "$RUNNER_OS" = "Windows" ]; then (cd pkg && 7z a -tzip "../${{ matrix.zip }}" * > /dev/null); else (cd pkg && zip -q "../${{ matrix.zip }}" *); fi
+          if [ "${{ matrix.manifest }}" != manifest.json ]; then mv manifest.json "${{ matrix.manifest }}"; fi
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fxlib-${{ matrix.os }}
+          path: |
+            ${{ matrix.zip }}
+            ${{ matrix.manifest }}
+
+  publish:
+    needs: [check, build]
+    if: needs.check.outputs.skip != 'true' && inputs.dry_run != true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
       - name: Publish release
-        if: steps.check.outputs.skip != 'true'
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+          BUILD_ID: ${{ needs.check.outputs.build_id }}
         run: |
-          if ('${{ steps.check.outputs.exists }}' -eq 'true') { gh release delete $env:TAG --yes --cleanup-tag --repo $env:GITHUB_REPOSITORY }
-          $notes = "Airwindows Consolidated $env:BUILD_ID (airwin2rack) built as AirwindowsFX.dll for AirDAW's Plugins panel.`nInstall it from AirDAW: Plugins > Install update. Previous builds stay installed so you can roll back."
-          gh release create $env:TAG AirwindowsFX-win64.zip manifest.json --repo $env:GITHUB_REPOSITORY --title "Airwindows plugin library $env:BUILD_ID" --notes $notes --latest=false
+          ls -l artifacts
+          if [ "${{ needs.check.outputs.exists }}" = true ]; then gh release delete "$TAG" --yes --cleanup-tag --repo "$GITHUB_REPOSITORY"; fi
+          notes="Airwindows Consolidated $BUILD_ID (airwin2rack) built as AirDAW's plugin library for Windows, macOS and Linux. Install it from AirDAW: Plugins > Install update. Previous builds stay installed so you can roll back."
+          gh release create "$TAG" artifacts/* --repo "$GITHUB_REPOSITORY" --title "Airwindows plugin library $BUILD_ID" --notes "$notes" --latest=false

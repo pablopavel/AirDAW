@@ -4,6 +4,9 @@
  #define WIN32_LEAN_AND_MEAN
  #define NOMINMAX
  #include <windows.h>
+#else
+ #include <time.h>
+ static double cpuMs(clockid_t id) { timespec t{}; return clock_gettime(id, &t) == 0 ? (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6 : 0.0; }
 #endif
 
 // Makes `child` an owned window of `owner` (Windows): it always stays in front of the owner and minimises with it,
@@ -24,7 +27,7 @@ double cpuMsThisThread() {
   auto ms = [](FILETIME f) { return (double)(((unsigned long long)f.dwHighDateTime << 32) | f.dwLowDateTime) / 10000.0; };
   return ms(k) + ms(u);
 #else
-  return 0.0;
+  return cpuMs(CLOCK_THREAD_CPUTIME_ID);
 #endif
 }
 double cpuMsProcess() {
@@ -34,7 +37,7 @@ double cpuMsProcess() {
   auto ms = [](FILETIME f) { return (double)(((unsigned long long)f.dwHighDateTime << 32) | f.dwLowDateTime) / 10000.0; };
   return ms(k) + ms(u);
 #else
-  return 0.0;
+  return cpuMs(CLOCK_PROCESS_CPUTIME_ID);
 #endif
 }
 
