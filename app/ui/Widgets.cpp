@@ -455,7 +455,7 @@ void InsertSlot::paint(juce::Graphics& g) {
     }
     g.setColour(count > 0 ? (open ? Theme::cream() : Theme::tx()) : Theme::dim());
     g.setFont(Theme::spaced(Theme::uiFont(11.f, true), 0.08f));
-    g.drawFittedText(count > 0 ? juce::String("INSERTS") : juce::String(juce::CharPointer_UTF8("\xef\xbc\x8b INSERTS")), tr.toNearestInt(),
+    g.drawFittedText(count > 0 ? juce::String("INSERTS") : juce::String(juce::CharPointer_UTF8(AIRDAW_PLUS " INSERTS")), tr.toNearestInt(),
                      juce::Justification::centredLeft, 1, 0.8f);
     return;
   }
@@ -472,7 +472,7 @@ void InsertSlot::paint(juce::Graphics& g) {
   g.fillEllipse(led);
   g.setColour(empty ? Theme::dim() : open ? Theme::cream() : Theme::tx());
   g.setFont(Theme::uiFont(11.5f));
-  g.drawFittedText(empty ? juce::String(juce::CharPointer_UTF8("\xef\xbc\x8b Insert")) : name,
+  g.drawFittedText(empty ? juce::String(juce::CharPointer_UTF8(AIRDAW_PLUS " Insert")) : name,
                    r.withTrimmedLeft(22.f).withTrimmedRight(4.f).toNearestInt(), juce::Justification::centredLeft, 1, 0.85f);
   if (dropHover_) drawDropOutline(g, getLocalBounds().toFloat(), 4.f);
 }

@@ -89,7 +89,7 @@ class TempoEditor : public juce::Component {
 class TempoList : public juce::Component {
  public:
   explicit TempoList(AppCtx& ctx) : ctx_(ctx) {
-    add_.setButtonText(juce::String(juce::CharPointer_UTF8("\xef\xbc\x8b Add change")));
+    add_.setButtonText(juce::String(juce::CharPointer_UTF8(AIRDAW_PLUS " Add change")));
     add_.setTooltip("Adds a tempo / time-signature change four bars after the last one (or at bar 5)");
     add_.onClick = [this] {
       auto* e = ctx_.engine(); if (!e) return;

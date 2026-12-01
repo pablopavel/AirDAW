@@ -4,6 +4,12 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <unordered_map>
+// The wide plus on "add" buttons; Linux fonts have no glyph for it (and no fallback), so a plain one there.
+#if JUCE_LINUX || JUCE_BSD
+ #define AIRDAW_PLUS "+"
+#else
+ #define AIRDAW_PLUS "\xef\xbc\x8b"
+#endif
 
 namespace ui {
 

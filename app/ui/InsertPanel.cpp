@@ -404,7 +404,7 @@ class ClassicCard : public InsertCard {
   const int slot_;
   juce::String name_;
   bool hosted_ = false, open_ = false, active_ = true, dropHover_ = false;
-  juce::TextButton byp_, tog_, rm_, par_, fav_, info_, window_, def_{"Default"}, save_{juce::String(juce::CharPointer_UTF8("\xef\xbc\x8b Save"))};
+  juce::TextButton byp_, tog_, rm_, par_, fav_, info_, window_, def_{"Default"}, save_{juce::String(juce::CharPointer_UTF8(AIRDAW_PLUS " Save"))};
   bool first_ = true;
   std::vector<std::unique_ptr<PluginKnob>> knobs_;
   std::vector<std::unique_ptr<juce::TextButton>> presetBtns_;
@@ -789,7 +789,7 @@ class AddCard : public juce::Component {
       cardFrame(g, r, false);
       T().drawBrush(g, r.reduced(1.f));
       g.setColour(Theme::cream()); g.setFont(Theme::uiFont(14.f, true));
-      g.drawText(juce::String(juce::CharPointer_UTF8("\xef\xbc\x8b Load into slot ")) + juce::String(slot_ + 1), getLocalBounds().reduced(12, 8).removeFromTop(22),
+      g.drawText(juce::String(juce::CharPointer_UTF8(AIRDAW_PLUS " Load into slot ")) + juce::String(slot_ + 1), getLocalBounds().reduced(12, 8).removeFromTop(22),
                  juce::Justification::centredLeft);
       g.setColour(Theme::dim()); g.setFont(Theme::uiFont(12.f));
       g.drawText(juce::String(count_) + " plugins" + (showOld_ ? "" : juce::String(juce::CharPointer_UTF8(" \xc2\xb7 latest versions"))),
@@ -802,7 +802,7 @@ class AddCard : public juce::Component {
     T().drawScrew(g, {b.getX() + 10.f, b.getY() + 10.f});
     T().drawScrew(g, {b.getRight() - 10.f, b.getY() + 10.f});
     g.setColour(Theme::cream()); g.setFont(Theme::spaced(Theme::uiFont(14.f, true), 0.08f));
-    g.drawText(juce::String(juce::CharPointer_UTF8("\xef\xbc\x8b LOAD SLOT ")) + juce::String(slot_ + 1), juce::Rectangle<float>(b.getX(), b.getY() + 4.f, b.getWidth(), 22.f),
+    g.drawText(juce::String(juce::CharPointer_UTF8(AIRDAW_PLUS " LOAD SLOT ")) + juce::String(slot_ + 1), juce::Rectangle<float>(b.getX(), b.getY() + 4.f, b.getWidth(), 22.f),
                juce::Justification::centred);
     g.setColour(Theme::dim()); g.setFont(Theme::uiFont(11.5f));
     g.drawText(juce::String(count_) + " plugins" + (showOld_ ? "" : juce::String(juce::CharPointer_UTF8(" \xc2\xb7 latest versions"))),

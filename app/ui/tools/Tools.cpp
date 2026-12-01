@@ -348,7 +348,7 @@ class Headroom : public Tool {
 class Notes : public Tool {
  public:
   Notes() {
-    add_.setButtonText(juce::String(juce::CharPointer_UTF8("\xef\xbc\x8b Note at playhead")));
+    add_.setButtonText(juce::String(juce::CharPointer_UTF8(AIRDAW_PLUS " Note at playhead")));
     add_.onClick = [this] {
       if (!ctx) return;
       ctx->notes.items.push_back({playhead_, {}}); ctx->notes.sort(); ctx->notes.save();

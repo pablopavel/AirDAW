@@ -94,9 +94,9 @@ void Mixer::relayout() {
     if (midiShown_[(size_t)m]) { items.push_back({midi_[(size_t)m].get(), Strip::kWidth, false}); ++midiCount; }
   }
   addMidi_.setEnabled(midiCount < airdaw::kMidiTracks);
-  addMidi_.setButtonText((two ? juce::String(juce::CharPointer_UTF8("\xef\xbc\x8b Add MIDI track\n")) : juce::String(juce::CharPointer_UTF8("\xef\xbc\x8b MIDI\n"))) + juce::String(midiCount) + "/" + juce::String(airdaw::kMidiTracks));
+  addMidi_.setButtonText((two ? juce::String(juce::CharPointer_UTF8(AIRDAW_PLUS " Add MIDI track\n")) : juce::String(juce::CharPointer_UTF8(AIRDAW_PLUS " MIDI\n"))) + juce::String(midiCount) + "/" + juce::String(airdaw::kMidiTracks));
   add_.setEnabled(visible < airdaw::kMaxTracks);
-  add_.setButtonText((two ? juce::String(juce::CharPointer_UTF8("\xef\xbc\x8b Add track\n")) : juce::String(juce::CharPointer_UTF8("\xef\xbc\x8b Track\n"))) + juce::String(visible) + "/24");
+  add_.setButtonText((two ? juce::String(juce::CharPointer_UTF8(AIRDAW_PLUS " Add track\n")) : juce::String(juce::CharPointer_UTF8(AIRDAW_PLUS " Track\n"))) + juce::String(visible) + "/24");
   items.push_back({&add_, two ? Strip::kWidth : 90, true});
   for (int b : busOrder_) items.push_back({buses_[(size_t)(b - 100)].get(), Strip::kWidth, false});
   const size_t firstRow = (items.size() + 1) / 2;  // two rows: the first half of the columns on top

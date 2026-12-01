@@ -137,7 +137,7 @@ class MeterDock : public juce::Component {
   MeterDock(AppCtx& ctx, ToolSet& tools) : ctx_(ctx), tools_(tools), suite_(tools) {
     load_.setButtonText("Load Hit Record Meter...");
     load_.onClick = [this] { if (onLoadMeter) onLoadMeter(); };
-    toolsBtn_.setButtonText(juce::String(juce::CharPointer_UTF8("\xef\xbc\x8b Tools")));
+    toolsBtn_.setButtonText(juce::String(juce::CharPointer_UTF8(AIRDAW_PLUS " Tools")));
     toolsBtn_.setTooltip("Choose the reference tools shown here (all tools are in Listen mode)");
     toolsBtn_.onClick = [this] { toolsMenu(); };
     meterSplit_.current = [this] { return meterW_; };
