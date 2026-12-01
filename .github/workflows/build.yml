@@ -102,20 +102,20 @@ jobs:
           run() { "$app" "$@" & pid=$!; for i in $(seq 120); do kill -0 $pid 2>/dev/null || return 0; sleep 1; done; kill $pid 2>/dev/null; echo "timed out"; }
           run --snapshot "$PWD/snap-macos.png" --scenario default --size 1600x1000
           run --snapshot "$PWD/perf-macos.png" --scenario perf --size 1600x1000
-          cat "$HOME/Library/Caches/AirDAW/airdaw-perf.txt" || true
+          cat "$(find "${TMPDIR:-/tmp}" "$HOME/Library/Caches" /tmp -maxdepth 3 -name airdaw-perf.txt 2>/dev/null | head -1)" || true
 
       - name: WAV export, end to end (mix; stems resampled to 48 kHz)
         run: |
           app=build/AirDAW_artefacts/Release/AirDAW.app/Contents/MacOS/AirDAW
-          tmp="$HOME/Library/Caches/AirDAW"   # JUCE's temp folder on macOS
-          rm -rf "$tmp/airdaw_snap_export.wav" "$tmp/airdaw_snap_stems"
+          where() { find "${TMPDIR:-/tmp}" "$HOME/Library/Caches" /tmp -maxdepth 3 -name "$1" 2>/dev/null | head -1; }  # JUCE's temp folder
           run() { "$app" "$@" & pid=$!; for i in $(seq 180); do kill -0 $pid 2>/dev/null || return 0; sleep 1; done; kill $pid 2>/dev/null; echo "timed out"; }
           run --snapshot "$PWD/export-macos.png" --scenario export --size 1600x1000
           AIRDAW_EXPORT="3,0,24,320,48000,0,0" run --snapshot "$PWD/stems-macos.png" --scenario export-all --size 1600x1000
           check_wav() { f="$1"; if [ -s "$f" ] && [ "$(head -c 4 "$f")" = RIFF ] && [ "$(dd if="$f" bs=1 skip=8 count=4 2>/dev/null)" = WAVE ]; then echo "OK $f ($(wc -c < "$f") bytes)"; else echo "NOT A WAV: $f"; exit 1; fi; }
-          check_wav "$tmp/airdaw_snap_export.wav"
-          ls "$tmp"/airdaw_snap_stems/*.wav > /dev/null || { echo "no stems"; exit 1; }
-          for f in "$tmp"/airdaw_snap_stems/*.wav; do check_wav "$f"; done
+          check_wav "$(where airdaw_snap_export.wav)"
+          stems="$(where airdaw_snap_stems)"; echo "stems in $stems"
+          ls "$stems"/*.wav > /dev/null || { echo "no stems"; exit 1; }
+          for f in "$stems"/*.wav; do check_wav "$f"; done
 
       - name: Package
         run: |

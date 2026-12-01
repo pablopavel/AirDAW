@@ -3,6 +3,7 @@
 // Right-click a control to remove its mapping. The banner has "Mappings..." and "Done".
 // Plus the mappings window: every mapping with its source, mode (pick-up / relative / button behaviour), remove.
 #pragma once
+#include <climits>
 #include "MidiControl.h"
 #include "../ui/Theme.h"
 
