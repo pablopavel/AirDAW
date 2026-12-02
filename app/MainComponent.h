@@ -1,6 +1,8 @@
 #pragma once
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <memory>
+#include <set>
+#include <string>
 #include "AudioBridge.h"
 #include "AutomationRecorder.h"
 #include "CloudBackup.h"
@@ -56,10 +58,18 @@ class MainComponent : public juce::Component, public juce::DragAndDropContainer,
   // A project opened from Explorer (double-click / "Open with"): loaded once the audio engine is up.
   void openOnStart(const juce::File& f) { pendingOpen_ = f; }
   void openFromOtherInstance(const juce::File& f) { if (autoEngine_) openSessionFile(f); else pendingOpen_ = f; }
+  // Closing the app: when takes were recorded since the last save (or the project was never saved), asks first:
+  // Save / Quit without saving / Cancel. A take still recording is stopped and kept before asking.
+  void requestQuit(std::function<void()> quit);
  private:
   juce::File pendingOpen_;
-  void saveSession(bool saveAs);
-  void saveProjectAs(const juce::File& chosen);
+  // then: runs after a successful save (Save As: once the chosen folder is written; not when the dialog is cancelled).
+  void saveSession(bool saveAs, std::function<void()> then = {});
+  bool saveProjectAs(const juce::File& chosen);
+  std::set<std::string> takePaths();  // every take file the session refers to
+  void markTakesSaved() { savedTakes_ = takePaths(); }
+  std::set<std::string> savedTakes_;  // the take files in the project as last saved / opened
+  bool quitAsked_ = false, askInSnapshot_ = false;  // askInSnapshot_: the "quit-ask" snapshot scenario
   void setSessionFile(const juce::File& f);
   void applyAutoSaveSettings();
   void checkRecovery();

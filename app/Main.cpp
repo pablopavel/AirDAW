@@ -59,7 +59,11 @@ class AirDawApp : public juce::JUCEApplication {
     ui::fullscreen::isOn = [] { return false; }; ui::fullscreen::set = [](bool) {};
     window_.reset();
   }
-  void systemRequestedQuit() override { quit(); }
+  // Close button, Alt+F4, Cmd+Q, logout: asks first when there is recorded audio that was never saved.
+  void systemRequestedQuit() override {
+    if (window_ && window_->content) window_->content->requestQuit([] { quit(); });
+    else quit();
+  }
 
  private:
   struct Window : juce::DocumentWindow {

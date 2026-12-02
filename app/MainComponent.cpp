@@ -734,17 +734,59 @@ void MainComponent::newSession() {
         ui::AppCtx::applyMetronomeDefaults(*e, *props_);  // your usual click, not the factory one
         undoReset();
         inserts_.close(); ctx_.viewTrack = -1; resetMeters();
-        setSessionFile({}); note("New project");
+        setSessionFile({}); markTakesSaved(); note("New project");
         restoreProjectReference(false);
         if (midi_) midi_->loadProjectMappings();
       });
 }
 
-void MainComponent::saveSession(bool saveAs) {
+std::set<std::string> MainComponent::takePaths() {
+  std::set<std::string> s;
+  if (auto* e = bridge_.engine())
+    for (int t = 0; t < airdaw::kMaxTracks; ++t)
+      for (int i = 0; i < e->numTakes(t); ++i)
+        if (const auto* k = e->takeAt(t, i); k && !k->path.empty()) s.insert(k->path);
+  return s;
+}
+
+void MainComponent::requestQuit(std::function<void()> quit) {
+  auto* e = bridge_.engine();
+  if ((snapshotMode_ && !askInSnapshot_) || !e) { quit(); return; }
+  if (quitAsked_) return;  // already asking
+  if (e->transport().recording.load() || e->transport().countingIn()) {
+    // Stop the take so its file is finished and it joins the session, then ask (the writer needs a moment).
+    e->transport().stop();
+    note("Recording stopped");
+    quitAsked_ = true;
+    juce::Timer::callAfterDelay(900, [this, quit] { quitAsked_ = false; requestQuit(quit); });
+    return;
+  }
+  collectTakes();
+  int fresh = 0;
+  for (const auto& p : takePaths()) if (!savedTakes_.count(p)) ++fresh;
+  if (fresh == 0) { quit(); return; }
+  const bool never = sessionFile_ == juce::File();
+  const juce::String what = juce::String(fresh) + (fresh == 1 ? " recorded take" : " recorded takes");
+  const juce::String msg = never
+      ? "This project has never been saved and has " + what + ".\n\nSave it before closing? Otherwise the recording is left in the Untitled scratch folder and the project is lost."
+      : sessionName() + " has " + what + " that are not in the saved project yet.\n\nSave before closing?";
+  quitAsked_ = true;
+  juce::AlertWindow::showAsync(juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::WarningIcon)
+      .withTitle("Unsaved audio").withMessage(msg)
+      .withButton(never ? "Save as..." : "Save", 1).withButton("Quit without saving", 2).withButton("Cancel", 0),
+      [this, quit](int r) {
+        quitAsked_ = false;
+        if (r == 1) saveSession(false, quit);
+        else if (r == 2) quit();
+      });
+}
+
+void MainComponent::saveSession(bool saveAs, std::function<void()> then) {
   auto* e = bridge_.engine(); if (!e) return;
   if (!saveAs && sessionFile_ != juce::File()) {
     auto r = airdaw::saveSession(*e, sessionFile_.getFullPathName().toStdString());
-    if (r.ok) { note("Saved " + sessionFile_.getFileName()); cloudBackup(); } else note("SAVE FAILED: " + r.error);
+    if (r.ok) { note("Saved " + sessionFile_.getFileName()); markTakesSaved(); cloudBackup(); if (then) then(); }
+    else note("SAVE FAILED: " + r.error);
     return;
   }
   if (e->transport().recording.load() || e->transport().countingIn()) { note("Stop recording before Save As (it moves take files)", true); return; }
@@ -753,22 +795,25 @@ void MainComponent::saveSession(bool saveAs) {
   chooser_ = std::make_shared<juce::FileChooser>("Save project as (AirDAW creates a folder with this name)",
                                                  root.getChildFile(suggested + ".airdaw"), "*.airdaw");
   chooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-      [this](const juce::FileChooser& c) { auto f = c.getResult(); if (f != juce::File()) saveProjectAs(f.withFileExtension("airdaw")); });
+      [this, then](const juce::FileChooser& c) {
+        auto f = c.getResult();
+        if (f != juce::File() && saveProjectAs(f.withFileExtension("airdaw")) && then) then();
+      });
 }
 
 // Every project is a folder:  <Name>/<Name>.airdaw,  <Name>/audio/ (takes),  <Name>/autosave/.
 // Takes the session uses are brought into <Name>/audio: moved out of the Untitled scratch folder
 // (they belong to this unsaved session), copied from anywhere else (another project still needs them).
-void MainComponent::saveProjectAs(const juce::File& chosen) {
-  auto* e = bridge_.engine(); if (!e) return;  // fetched now: the engine may have been rebuilt while the dialog was open
-  if (e->transport().recording.load() || e->transport().countingIn()) { note("Stop recording before Save As", true); return; }
+bool MainComponent::saveProjectAs(const juce::File& chosen) {
+  auto* e = bridge_.engine(); if (!e) return false;  // fetched now: the engine may have been rebuilt while the dialog was open
+  if (e->transport().recording.load() || e->transport().countingIn()) { note("Stop recording before Save As", true); return false; }
   const auto name = chosen.getFileNameWithoutExtension();
   auto dir = chosen.getParentDirectory();
   if (dir.getFileName() != name) dir = dir.getChildFile(name);  // user picked the parent folder: create the project folder
   const auto file = dir.getChildFile(name + ".airdaw");
-  if (file.existsAsFile() && file != sessionFile_) { note("A project called \"" + name + "\" already exists there: choose another name", true); return; }
+  if (file.existsAsFile() && file != sessionFile_) { note("A project called \"" + name + "\" already exists there: choose another name", true); return false; }
   auto audio = dir.getChildFile("audio");
-  if (!audio.createDirectory()) { note("SAVE FAILED: cannot create " + audio.getFullPathName()); return; }
+  if (!audio.createDirectory()) { note("SAVE FAILED: cannot create " + audio.getFullPathName()); return false; }
 
   const bool fromScratch = sessionFile_ == juce::File();
   int moved = 0, copied = 0, failed = 0;
@@ -812,7 +857,7 @@ void MainComponent::saveProjectAs(const juce::File& chosen) {
     }
   }
   auto r = airdaw::saveSession(*e, file.getFullPathName().toStdString());
-  if (!r.ok) { note("SAVE FAILED: " + r.error); return; }
+  if (!r.ok) { note("SAVE FAILED: " + r.error); return false; }
   if (fromScratch) {  // this session's crash copies follow it, so they never prompt for recovery in Untitled again
     auto oldAuto = scratchFolder().getChildFile("autosave"), newAuto = dir.getChildFile("autosave");
     for (auto& a : oldAuto.findChildFiles(juce::File::findFiles, false, "Untitled_autosave_*.airdaw"))
@@ -828,8 +873,10 @@ void MainComponent::saveProjectAs(const juce::File& chosen) {
   if (moved) msg << ", moved " << moved << " take(s) into its audio folder";
   if (copied) msg << ", copied " << copied << " take(s) into its audio folder";
   if (failed) msg << ". WARNING: " << failed << " take file(s) missing or could not be copied";
-  note(msg);
+  note(msg, failed > 0);
+  markTakesSaved();
   cloudBackup();
+  return failed == 0;  // missing takes: stay open so the warning is seen
 }
 
 void MainComponent::openSession() {
@@ -845,6 +892,7 @@ void MainComponent::openSessionFile(const juce::File& f) {
   autoRec_.disarmAll();
   inserts_.close(); ctx_.viewTrack = -1; resetMeters();
   setSessionFile(f);
+  markTakesSaved();
   restoreProjectReference(true);
   if (midi_) midi_->loadProjectMappings();
   undoReset();
@@ -1605,6 +1653,11 @@ void MainComponent::runScenario(const juce::String& nameIn) {
     e->setTakeKeep(0, 1, true);
     e->transport().loopIn = li; e->transport().loopOut = lo; e->transport().loopOn = true; e->transport().seek(li + (juce::int64)(sr * 3));
   }
+  if (name == "quit-ask") {  // the "Unsaved audio" question on closing an Untitled session with recorded takes
+    runScenario("takes");
+    askInSnapshot_ = true;
+    requestQuit([] {});
+  }
   if (name == "export") {  // end-to-end export of the "takes" scenario (no dialogs)
     runScenario("takes");
     e->track(2).solo = false;  // the base scenario solos OH L, which would (correctly) silence the Kick takes
@@ -2128,6 +2181,10 @@ void MainComponent::snapshotWhenDone(const juce::File& png, const juce::String& 
   if (exportWin_ && exportWin_->isVisible()) top = exportWin_.get();  // "exportdlg": the Export window
   if (importWin_ && importWin_->isVisible()) top = importWin_.get();  // "import": the Import window
   if (midiWin_ && midiWin_->isVisible()) top = midiWin_.get();  // "drums": a MIDI track's window
+  if (askInSnapshot_) {  // "quit-ask": picture the question
+    askInSnapshot_ = false;
+    if (auto* m = juce::Component::getCurrentlyModalComponent()) top = m;
+  }
   auto img = top->createComponentSnapshot(top->getLocalBounds(), true, 1.f);
   png.deleteFile();
   juce::FileOutputStream out(png);
