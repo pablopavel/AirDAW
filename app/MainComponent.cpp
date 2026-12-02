@@ -749,6 +749,29 @@ std::set<std::string> MainComponent::takePaths() {
   return s;
 }
 
+std::vector<uint64_t> MainComponent::midiPrints() {
+  std::vector<uint64_t> v;
+  auto* e = bridge_.engine(); if (!e) return v;
+  for (int m = 0; m < airdaw::kMidiTracks; ++m) {
+    uint64_t h = 1469598103934665603ull;  // FNV-1a over the notes
+    auto mix = [&h](const void* p, size_t n) { auto* b = (const unsigned char*)p; for (size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 1099511628211ull; } };
+    auto notes = [&](const std::vector<airdaw::DrumNote>& ns) {
+      const size_t n = ns.size(); mix(&n, sizeof n);
+      for (const auto& x : ns) {  // rounded: a device change rebuilds the engine through a saved copy
+        const int64_t q[4] = {std::llround(x.beat * 1e6), std::llround(x.len * 1e6), x.pad, std::llround(x.vel * 1e4)};
+        mix(q, sizeof q);
+      }
+    };
+    const auto& song = e->drumSong(m);
+    mix(&song.mode, sizeof song.mode);
+    notes(song.timeline);
+    for (const auto& p : song.patterns) { mix(&p.bars, sizeof p.bars); notes(p.notes); }
+    for (const auto& pl : song.placements) { mix(&pl.bar, sizeof pl.bar); mix(&pl.pattern, sizeof pl.pattern); }
+    v.push_back(h);
+  }
+  return v;
+}
+
 void MainComponent::requestQuit(std::function<void()> quit) {
   auto* e = bridge_.engine();
   if ((snapshotMode_ && !askInSnapshot_) || !e) { quit(); return; }
@@ -762,17 +785,22 @@ void MainComponent::requestQuit(std::function<void()> quit) {
     return;
   }
   collectTakes();
-  int fresh = 0;
+  int fresh = 0, midi = 0;
   for (const auto& p : takePaths()) if (!savedTakes_.count(p)) ++fresh;
-  if (fresh == 0) { quit(); return; }
+  const auto prints = midiPrints();
+  for (size_t m = 0; m < prints.size(); ++m) if (m >= savedMidi_.size() || prints[m] != savedMidi_[m]) ++midi;
+  if (fresh == 0 && midi == 0) { quit(); return; }
   const bool never = sessionFile_ == juce::File();
-  const juce::String what = juce::String(fresh) + (fresh == 1 ? " recorded take" : " recorded takes");
+  juce::String what;
+  if (fresh) what << fresh << (fresh == 1 ? " recorded take" : " recorded takes");
+  if (fresh && midi) what << " and ";
+  if (midi) what << "MIDI notes on " << midi << (midi == 1 ? " MIDI track" : " MIDI tracks");
   const juce::String msg = never
-      ? "This project has never been saved and has " + what + ".\n\nSave it before closing? Otherwise the recording is left in the Untitled scratch folder and the project is lost."
+      ? "This project has never been saved and has " + what + ".\n\nSave it before closing? Otherwise the project is lost" + juce::String(fresh ? " (recorded audio is left in the Untitled scratch folder)." : ".")
       : sessionName() + " has " + what + " that are not in the saved project yet.\n\nSave before closing?";
   quitAsked_ = true;
   juce::AlertWindow::showAsync(juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::WarningIcon)
-      .withTitle("Unsaved audio").withMessage(msg)
+      .withTitle(fresh ? "Unsaved audio" : "Unsaved MIDI").withMessage(msg)
       .withButton(never ? "Save as..." : "Save", 1).withButton("Quit without saving", 2).withButton("Cancel", 0),
       [this, quit](int r) {
         quitAsked_ = false;
@@ -1274,6 +1302,7 @@ void MainComponent::timerCallback() {
     if (!snapshotMode_) restoreProjectReference(false);
     setSessionFile(sessionFile_);
     applyAutoSaveSettings();
+    if (!savedBaseline_) { savedBaseline_ = true; markTakesSaved(); }  // the empty project at launch (not on a device change)
     if (pendingOpen_ != juce::File()) { const auto f = pendingOpen_; pendingOpen_ = juce::File(); openSessionFile(f); }
     if (!snapshotMode_ && !recoveryChecked_) { recoveryChecked_ = true; checkRecovery(); }
     if (!snapshotMode_ && !pluginsChecked_) {  // once per launch: library problems, scheduled update check
@@ -1652,6 +1681,11 @@ void MainComponent::runScenario(const juce::String& nameIn) {
     }
     e->setTakeKeep(0, 1, true);
     e->transport().loopIn = li; e->transport().loopOut = lo; e->transport().loopOn = true; e->transport().seek(li + (juce::int64)(sr * 3));
+  }
+  if (name == "quit-ask-midi") {  // the same question for notes on a MIDI track (no audio takes)
+    runScenario("drums");
+    askInSnapshot_ = true;
+    requestQuit([] {});
   }
   if (name == "quit-ask") {  // the "Unsaved audio" question on closing an Untitled session with recorded takes
     runScenario("takes");

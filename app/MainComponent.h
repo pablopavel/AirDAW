@@ -2,6 +2,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <memory>
 #include <set>
+#include <vector>
 #include <string>
 #include "AudioBridge.h"
 #include "AutomationRecorder.h"
@@ -67,8 +68,11 @@ class MainComponent : public juce::Component, public juce::DragAndDropContainer,
   void saveSession(bool saveAs, std::function<void()> then = {});
   bool saveProjectAs(const juce::File& chosen);
   std::set<std::string> takePaths();  // every take file the session refers to
-  void markTakesSaved() { savedTakes_ = takePaths(); }
+  std::vector<uint64_t> midiPrints();  // per MIDI track: a fingerprint of its notes (timeline, patterns, placements)
+  void markTakesSaved() { savedTakes_ = takePaths(); savedMidi_ = midiPrints(); }
   std::set<std::string> savedTakes_;  // the take files in the project as last saved / opened
+  std::vector<uint64_t> savedMidi_;   // the MIDI notes then (midiPrints)
+  bool savedBaseline_ = false;
   bool quitAsked_ = false, askInSnapshot_ = false;  // askInSnapshot_: the "quit-ask" snapshot scenario
   void setSessionFile(const juce::File& f);
   void applyAutoSaveSettings();

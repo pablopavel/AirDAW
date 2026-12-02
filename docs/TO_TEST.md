@@ -127,6 +127,7 @@ newer (the workflow checks every Monday).
 - [ ] Cloud backup: with Google Drive closed (or the folder gone) a save warns "Cloud backup failed"; the setting and folder are remembered after a restart.
 - [ ] Unsaved audio on close: new project, record a take, close the window (X, Alt+F4) → "Unsaved audio" asks Save as... / Quit without saving / Cancel. Save as... → choose a name → the project is saved and AirDAW closes; Cancel → stays open.
 - [ ] Unsaved audio on close, saved project: record another take without saving, close → asks "Save" (saves in place, then closes). After Ctrl+S, closing asks nothing.
+- [ ] Unsaved MIDI on close: new project, add notes on a MIDI track (drum machine or instrument, played in or drawn), close → "Unsaved MIDI" asks the same; after saving, closing asks nothing. Changing the audio device in between does not make it ask.
 - [ ] Unsaved audio on close while recording: close during a take → recording stops, the take is kept, then the question appears.
 
 ## Deferred (not testing VST3 plugins for now)
