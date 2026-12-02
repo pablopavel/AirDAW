@@ -338,14 +338,40 @@ MasterStrip::MasterStrip(AppCtx& ctx) : ctx_(ctx) {
   fader_.onChange = [this](float v) { if (auto* e = ctx_.engine()) e->master().gainDb = juce::jmax(-200.f, dbOf(v)); };
   fader_.autoTarget = {200, (int)airdaw::AutoParam::Gain};
   tagMidi(fader_, "ch.200.fader");
+
+  // The dry master: its own fader (starts turned down), polarity in the fader's corner like a track's.
+  fader_.ladderW = 16.f; dry_.ladderW = 16.f;  // wider level ladders on the master
+  dry_.seed = 0x85ebca6bu;
+  addAndMakeVisible(dry_);
+  dry_.onChange = [this](float v) { if (auto* e = ctx_.engine()) e->dryMaster().gainDb = juce::jmax(-200.f, dbOf(v)); };
+  addAndMakeVisible(dryPol_);
+  dryPol_.setButtonText(juce::String(juce::CharPointer_UTF8("\xe2\x8c\x80")));
+  dryPol_.getProperties().set("fontH", 11.0); dryPol_.getProperties().set("noUpper", true);
+  dryPol_.setTooltip("Dry master polarity: flip the dry master against the wet one (when Both sounds thin or hollow)");
+  dryPol_.onClick = [this] { if (auto* e = ctx_.engine()) e->dryMaster().polarity = !e->dryMaster().polarity.load(); };
+  auto out = [this](juce::TextButton& b, int mode, const char* tip) {
+    addAndMakeVisible(b); b.setTooltip(tip);
+    b.onClick = [this, mode] { if (auto* e = ctx_.engine()) e->masterOut = mode; };
+  };
+  out(wet_, airdaw::Engine::OutWet, "Hear the wet master only: the mix through the master inserts (the usual master; left fader)");
+  out(both_, airdaw::Engine::OutBoth, "Hear the wet and dry masters together (left and right faders summed)");
+  out(dryOut_, airdaw::Engine::OutDry, "Hear the dry master only: the mix before the master inserts, lined up with their delay (right fader)");
 }
 
 void MasterStrip::sync() {
   auto* e = ctx_.engine(); if (!e) return;
   auto& m = e->master();
-  const float pl = m.meter.peakL.load(), pr = m.meter.peakR.load(), rl = m.meter.rmsL.load(), rr = m.meter.rmsR.load();
+  const float pl = m.meter.peakL.load(), pr = m.meter.peakR.load(), rl = e->outMeter.rmsL.load(), rr = e->outMeter.rmsR.load();  // VU: what leaves
   if (!fader_.isMouseButtonDown()) fader_.setDb(m.gainDb.load());
   fader_.setMeter(pl, pr);
+  auto& d = e->dryMaster();
+  if (!dry_.isMouseButtonDown()) dry_.setDb(d.gainDb.load());
+  dry_.setMeter(d.meter.peakL.load(), d.meter.peakR.load());
+  dryPol_.setToggleState(d.polarity.load(), juce::dontSendNotification);
+  const int mo = e->masterOut.load();
+  wet_.setToggleState(mo == airdaw::Engine::OutWet, juce::dontSendNotification);
+  both_.setToggleState(mo == airdaw::Engine::OutBoth, juce::dontSendNotification);
+  dryOut_.setToggleState(mo == airdaw::Engine::OutDry, juce::dontSendNotification);
   // VU: RMS with ~300 ms ballistics; 0 VU = -18 dBFS RMS, scale -20..+3 VU.
   auto vu = [](float rms) { const float db = rms > 0.f ? 20.f * std::log10(rms) + 18.f : -40.f; return juce::jlimit(-1.f, 1.05f, (db + 20.f) / 23.f); };  // below 0: under -20 VU (the dial VU's needle drops to rest)
   vuL += (vu(rl) - vuL) * 0.25f; vuR += (vu(rr) - vuR) * 0.25f;
@@ -399,7 +425,7 @@ void MasterStrip::resized() {
   ins_.setBounds(r.removeFromTop(24)); r.removeFromTop(6);
   const int vuH = 64;
   // Short windows: the VU pair, then the correlation bar, make way for the fader (kept >= 110 px).
-  const int rowH = fader_.bigReadout ? 64 : 34, readH = 2 * rowH + 4 + 8, corrH = 30, faderMin = 110 + 30;
+  const int rowH = fader_.bigReadout ? 64 : 34, readH = 2 * rowH + 4 + 8, corrH = 30, faderMin = 110 + 30 + 28;  // + the Wet / Both / Dry row
   const bool showVu = r.getHeight() - vuH - 6 - readH - corrH >= faderMin;
   showCorr_ = r.getHeight() - readH - corrH >= faderMin;
   vuL_.setVisible(showVu); vuR_.setVisible(showVu); corr_.setVisible(showCorr_);
@@ -416,7 +442,16 @@ void MasterStrip::resized() {
   }
   r.removeFromTop(4);
   if (showCorr_) { corr_.setBounds(r.removeFromTop(corrH - 6)); r.removeFromTop(6); }
-  fader_.setBounds(r);
+  {  // Wet over the wet fader, Dry over the dry one, Both between
+    auto row = r.removeFromTop(22); r.removeFromTop(6);
+    const int w = (row.getWidth() - 8) / 3;
+    wet_.setBounds(row.removeFromLeft(w)); row.removeFromLeft(4);
+    both_.setBounds(row.removeFromLeft(w)); row.removeFromLeft(4);
+    dryOut_.setBounds(row);
+  }
+  fader_.setBounds(r.removeFromLeft(r.getWidth() / 2));
+  dry_.setBounds(r);
+  dryPol_.setBounds(dry_.cornerArea().translated(r.getX(), r.getY()).withTrimmedLeft(2));
 }
 
 }  // namespace ui

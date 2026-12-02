@@ -95,7 +95,7 @@ class MasterStrip : public juce::Component {
   std::function<void()> onResetLoudness;                // click on LUFS I / TRUE PK / CLIP
   void paint(juce::Graphics&) override;
   void resized() override;
-  void setListenLayout(bool big) { fader_.bigReadout = big; resized(); }
+  void setListenLayout(bool big) { fader_.bigReadout = big; dry_.bigReadout = big; resized(); }
   static constexpr int kWidth = 300;
  private:
   AppCtx& ctx_;
@@ -106,6 +106,9 @@ class MasterStrip : public juce::Component {
   CorrBar corr_;
   bool showCorr_ = true;
   FaderBlock fader_;
+  // The dry master (before the master inserts) and what leaves the master: Wet / Both / Dry.
+  FaderBlock dry_;
+  juce::TextButton dryPol_, wet_{"Wet"}, both_{"Both"}, dryOut_{"Dry"};
   float vuL = 0.f, vuR = 0.f;
   bool clipped_ = false;
 };

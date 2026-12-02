@@ -141,6 +141,7 @@ class FaderBlock : public DragControl {
   float db() const { return dbOf(v_); }
   void setMeter(float peakL, float peakR);  // linear peaks, called ~30x/s
   bool bigReadout = false;
+  float ladderW = 10.f;  // each level ladder's width (the master's are wider)
   juce::uint32 seed = 0;  // which worn cap it has (Worn faders: each strip its own)
   void paint(juce::Graphics&) override;
   void mouseDown(const juce::MouseEvent&) override;

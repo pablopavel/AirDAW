@@ -270,6 +270,9 @@ static JVal sessionJVal(Engine& e, const std::string& baseDir) {
   JVal chs = JVal::arr();
   for (int id : allIds()) chs.push(channelJVal(e, id, baseDir));
   root.set("channels", chs);
+  { auto& d = e.dryMaster(); JVal dj = JVal::obj();
+    dj.set("gainDb", JVal::num(d.gainDb)).set("mute", JVal::boolean(d.mute)).set("polarity", JVal::boolean(d.polarity)).set("out", JVal::num(e.masterOut));
+    root.set("dryMaster", dj); }
   root.set("automation", automationJVal(e));
   root.set("midi", midiJVal(e, baseDir));
   return root;
@@ -350,6 +353,14 @@ SessionResult saveSession(Engine& e, const std::string& path) {
   r.ok = true; return r;
 }
 
+// The dry master and what leaves the master (older sessions: dry turned down, the wet master only).
+static void applyDryMaster(Engine& e, const JVal* dj) {
+  const JVal none = JVal::obj(); if (!dj) dj = &none;
+  auto& d = e.dryMaster();
+  d.gainDb = (float)dj->num("gainDb", -200); d.mute = dj->flag("mute", false); d.polarity = dj->flag("polarity", false);
+  e.masterOut = std::clamp((int)dj->num("out", 0), 0, 2);
+}
+
 SessionResult loadSession(Engine& e, const std::string& path) {
   SessionResult r;
   std::ifstream f(P(path), std::ios::binary); if (!f) { r.error = "cannot open " + path; return r; }
@@ -380,6 +391,7 @@ SessionResult loadSession(Engine& e, const std::string& path) {
     e.setTempoMap(std::move(ch));
   }
   { const JVal* app = root.get("app"); e.appData = app && app->type == JVal::Obj ? app->dump() : std::string(); }  // "" = older session
+  applyDryMaster(e, root.get("dryMaster"));
   // The loaded session's takes replace the current ones (not appended to them).
   for (int t = 0; t < kMaxTracks; ++t) e.clearTakeList(t);
   // Clear existing inserts (only occupied slots, to keep the command queue small).
@@ -559,6 +571,7 @@ std::vector<std::string> applyUndoState(Engine& e, const std::string& target, co
     e.compCrossfadeMs = std::clamp((float)part("comping", T)->num("crossfadeMs", 5), 0.f, 50.f); what.push_back("crossfade");
   }
   if (part("app", T)->dump() != part("app", C)->dump()) { e.appData = part("app", T)->dump(); what.push_back("layout"); }
+  if (part("dryMaster", T)->dump() != part("dryMaster", C)->dump()) { applyDryMaster(e, T.get("dryMaster")); what.push_back("dry master"); }
   const JVal* tc = T.get("channels"); const JVal* cc = C.get("channels");
   if (tc && cc)
     for (auto& tj : tc->a) {

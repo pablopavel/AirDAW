@@ -971,6 +971,35 @@ struct DelayFx : InsertProcessor {
   }
 };
 
+// The dry master: before the master inserts, lined up with their latency, its own fader and polarity; Wet / Dry / Both.
+static void testDryMaster() {
+  Engine e(SR); e.setMasterTapEnabled(true); e.track(0).inputL = 0; e.track(0).armed = true; e.track(0).pan = -1.f;
+  e.setInsertProcessor(200, 0, std::make_unique<DelayFx>(300));
+  CHECK(e.masterOut.load() == Engine::OutWet && e.dryMaster().gainDb.load() <= -100.f, "dry master: a new engine is wet only, dry turned down");
+  long k = 0; std::vector<float> L, R; stream2(e, k, 2000, L, R);
+  bool ok = true; for (size_t i = 1000; ok && i < 2000; ++i) ok = std::fabs(L[i] - sigAt((long)i - 300)) < 1e-6f;
+  CHECK(ok && e.dryMaster().meter.peakL.load() == 0.f, "dry master: wet only = the master chain's output, dry meter silent");
+  e.dryMaster().gainDb = 0.f; e.masterOut = Engine::OutDry; L.clear(); R.clear(); stream2(e, k, 2000, L, R);
+  ok = true; for (size_t i = 200; ok && i < 2000; ++i) ok = std::fabs(L[i] - sigAt(k - 2000 + (long)i - 300)) < 1e-6f;
+  CHECK(ok && e.dryMaster().meter.peakL.load() > 0.1f, "dry master: dry only, delayed to line up with the master inserts");
+  e.dryMaster().polarity = true; e.masterOut = Engine::OutBoth; L.clear(); R.clear(); stream2(e, k, 2000, L, R);
+  CHECK(peakOf(L, 200) < 1e-5f, "dry master: both with the dry flipped cancels the (pure delay) wet: peak %g", peakOf(L, 200));
+  std::vector<float> tap(2 * 8000); const size_t got = e.readMasterTap(tap.data(), 8000);
+  float tp = 0; for (size_t i = got - 1000; i < got; ++i) tp = std::max(tp, std::fabs(tap[2 * i]));
+  CHECK(got == 6000 && tp < 1e-5f, "dry master: the master tap (meters, listening tools) reads what leaves the master");
+  e.dryMaster().polarity = false; L.clear(); R.clear(); stream2(e, k, 2000, L, R);
+  ok = true; for (size_t i = 200; ok && i < 2000; ++i) ok = std::fabs(L[i] - 2.f * sigAt(k - 2000 + (long)i - 300)) < 1e-5f;
+  CHECK(ok, "dry master: both = wet + dry, in time");
+  auto dir = tmpDir(); e.dryMaster().gainDb = -7.5f; e.dryMaster().polarity = true;
+  CHECK(saveSession(e, dir + "/d.airdaw").ok, "dry master: save");
+  Engine b(SR); CHECK(loadSession(b, dir + "/d.airdaw").ok && b.masterOut.load() == Engine::OutBoth && std::fabs(b.dryMaster().gainDb.load() + 7.5f) < 1e-6f
+                      && b.dryMaster().polarity.load(), "dry master: survives save/load");
+  const std::string before = sessionToJson(b, dir); b.masterOut = Engine::OutWet; b.dryMaster().gainDb = -200.f;
+  std::vector<std::string> w; applyUndoState(b, before, sessionToJson(b, dir), w);
+  CHECK(b.masterOut.load() == Engine::OutBoth && std::fabs(b.dryMaster().gainDb.load() + 7.5f) < 1e-6f, "dry master: undo restores it");
+  std::printf("dry master: wet / dry / both, lined up with master plugin delay, polarity, master tap, saved, undo\n");
+}
+
 static void testMidiAndDelay() {
   // An instrument track: arrangement notes on and off on their exact samples, live notes, a stop releases them.
   { Engine e(SR);
@@ -1158,6 +1187,7 @@ int main() {
   testAnalysisTools();
   testMonitor();
   testPolarityAndReference();
+  testDryMaster();
   testFxLibrary();
   testComping();
 

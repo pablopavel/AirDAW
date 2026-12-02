@@ -144,6 +144,14 @@ class Engine {
   Channel& track(int i) { return tracks_[i]; }
   Channel& bus(int i) { return buses_[i]; }
   Channel& master() { return master_; }
+  // Dry master: the master bus as it arrives, before the master inserts (delayed by their latency so the two line up),
+  // with its own fader (starts at -inf), mute and polarity (gainDb / mute / polarity / meter; nothing else is used).
+  // masterOut picks what leaves the master: the wet master (the usual one), the dry master, or both summed. Each
+  // strip's meter reads its own path; the master tap, the listening slot, the output and the export read what leaves.
+  enum MasterOut { OutWet = 0, OutDry = 1, OutBoth = 2 };
+  Channel& dryMaster() { return dry_; }
+  std::atomic<int> masterOut{OutWet};
+  Meter outMeter;  // what leaves the master (after masterOut): the master VU
   Channel& midiChannel(int m) { return midi_[(size_t)m]->ch; }  // MIDI track m's mixer channel (id kMidiBase + m)
 
   // --- UI thread ---
@@ -387,6 +395,10 @@ class Engine {
   // Plugin delay compensation: one delay line per path into a bus or the master (tracks, MIDI tracks, buses).
   struct DelayLine { std::vector<float> l, r; int pos = 0, delay = 0; };
   std::array<DelayLine, kMaxTracks + kMidiTracks + kNumBuses> delays_;
+  Channel dry_;                                      // the dry master (see dryMaster)
+  DelayLine dryDelay_;                               // lines it up with the master inserts
+  std::array<std::vector<float>, 2> dryBuf_;
+  float wetSm_ = 1.f, drySm_ = 0.f;                  // audio thread: masterOut, ramped (no click on a switch)
   std::atomic<int64_t> delayTotal_{0};
   std::atomic<int> samplerL_{-1}, samplerR_{-1};
   FloatRing samplerTap_{1u << 21};  // ~10 s of stereo at 96 kHz

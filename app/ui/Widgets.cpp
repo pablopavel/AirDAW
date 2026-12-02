@@ -195,12 +195,12 @@ void Divider::mouseUp(const juce::MouseEvent&) {
 void Divider::timerCallback() { if (dirty_) flush(); else stopTimer(); }
 
 // ---------------- FaderBlock ----------------
-static constexpr float kScaleW = 24.f, kFaderW = 34.f, kLadW = 22.f, kGap = 4.f, kReadH = 24.f;
+static constexpr float kScaleW = 24.f, kFaderW = 34.f, kGap = 4.f, kReadH = 24.f;
 
 juce::Rectangle<float> FaderBlock::trackArea() const {
   auto r = getLocalBounds().toFloat();
   r.removeFromBottom((bigReadout ? 52.f : kReadH) + 6.f);
-  const float w = kScaleW + kFaderW + kLadW + 2 * kGap;
+  const float w = kScaleW + kFaderW + (2.f * ladderW + 2.f) + 2 * kGap;
   return r.withSizeKeepingCentre(w, r.getHeight());
 }
 
@@ -226,7 +226,7 @@ void FaderBlock::setMeter(float pl, float pr) {
   if (tl == topL_ && tr == topR_) return;  // silence (or a steady level): nothing to redraw
   topL_ = tl; topR_ = tr;
   auto a = trackArea();
-  repaint(a.withLeft(a.getRight() - kLadW - 1.f).toNearestInt());
+  repaint(a.withLeft(a.getRight() - (2.f * ladderW + 2.f) - 1.f).toNearestInt());
 }
 
 int FaderBlock::ladderTop(float lvl) const {
@@ -265,7 +265,7 @@ void FaderBlock::paint(juce::Graphics& g) {
   // ladder meters (aligned to the dB scale)
   const float lx = fx + kFaderW + kGap;
   for (int ch = 0; ch < 2; ++ch) {
-    juce::Rectangle<float> col(lx + ch * 12.f, a.getY(), 10.f, H);
+    juce::Rectangle<float> col(lx + ch * (ladderW + 2.f), a.getY(), ladderW, H);
     g.setColour(juce::Colour(0xff030303)); g.fillRoundedRectangle(col, 1.f);
     const float lvl = ch ? mR_ : mL_;
     const bool audible = lvl > 0.001f;  // below -60 dB the ladder stays dark
@@ -275,7 +275,7 @@ void FaderBlock::paint(juce::Graphics& g) {
       for (float sy = a.getBottom() - 4.f; sy >= top - 3.f; sy -= 5.f) {
         const float f = (a.getBottom() - sy) / H;
         g.setColour(f > 0.88f ? juce::Colour(0xffe5484d) : f > 0.65f ? t.amLight() : t.am());
-        g.fillRect(col.getX(), juce::jmax(top, sy), 10.f, 4.f - juce::jmax(0.f, top - sy));
+        g.fillRect(col.getX(), juce::jmax(top, sy), ladderW, 4.f - juce::jmax(0.f, top - sy));
       }
     }
   }

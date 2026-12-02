@@ -32,6 +32,9 @@ Engine::Engine(double sampleRate) : sr_(sampleRate) {
   for (int i = 0; i < kMaxTracks; ++i) tracks_[i].name = "TRACK " + std::to_string(i + 1);
   for (int i = 0; i < kNumBuses; ++i) { buses_[i].name = "BUS " + std::to_string(i + 1); buses_[i].stereo = true; }
   master_.name = "MASTER"; master_.stereo = true;
+  dry_.name = "DRY"; dry_.stereo = true; dry_.gainDb = -200.f; dry_.smoothGain = 0.f;  // starts turned down
+  dryDelay_.l.assign(kMaxDelay, 0.f); dryDelay_.r.assign(kMaxDelay, 0.f);
+  for (auto& c : dryBuf_) c.assign(kMaxBlock, 0.f);
   writer_ = std::make_unique<DiskWriter>(kMaxTracks, (int)sampleRate);
 }
 
@@ -1091,11 +1094,30 @@ void Engine::process(const float* const* in, int nIn, float* const* out, int nOu
     const bool onB = ref && mon_.listenB.load(std::memory_order_relaxed);
     const int ls = mon_.listenSlot.load(std::memory_order_relaxed);
     InsertProcessor* listenFx = (ls >= 0 && ls < kMaxInserts) ? master_.insert[(size_t)ls] : nullptr;
+    // The dry master: the bus before the master chain, delayed by the chain's latency, through its own fader.
+    float* xl = dryBuf_[0].data(); float* xr = dryBuf_[1].data();
+    std::fill_n(xl, n, 0.f); std::fill_n(xr, n, 0.f);
+    delayInto(dryDelay_, chainLatency(master_, listenFx), ml, mr, true, xl, xr, n);
+    applyGain(xl, xr, n, dry_.smoothGain,
+              dry_.mute.load(std::memory_order_relaxed) ? 0.f
+                  : dbToLin(dry_.gainDb.load(std::memory_order_relaxed)) * (dry_.polarity.load(std::memory_order_relaxed) ? -1.f : 1.f));
+    updateMeter(dry_.meter, xl, xr, n);
     runChain(master_, kMaxTracks + kNumBuses, ml, mr, n, listenFx);
     applyGain(ml, mr, n, master_.smoothGain,
               master_.mute.load(std::memory_order_relaxed) ? 0.f
                   : dbToLin(master_.gainDb.load(std::memory_order_relaxed)));
     updateMeter(master_.meter, ml, mr, n);
+    {  // what leaves the master: wet, dry or both (ramped over the block when it changes)
+      const int mo = masterOut.load(std::memory_order_relaxed);
+      const float wt = mo == OutDry ? 0.f : 1.f, dt = mo == OutWet ? 0.f : 1.f;
+      if (wt != wetSm_ || dt != drySm_ || dt != 0.f) {
+        const float ws = (wt - wetSm_) / (float)n, ds = (dt - drySm_) / (float)n;
+        float w = wetSm_, d = drySm_;
+        for (int i = 0; i < n; ++i) { w += ws; d += ds; ml[i] = ml[i] * w + xl[i] * d; mr[i] = mr[i] * w + xr[i] * d; }
+        wetSm_ = wt; drySm_ = dt;
+      }
+    }
+    updateMeter(outMeter, ml, mr, n);
     if (listenFx && !onB) listenFx->process(ml, mr, n);  // the meter: after the master fader
 
     // Master tap for analysis: the mix (before the reference, monitor section and click).

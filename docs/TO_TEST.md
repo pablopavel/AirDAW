@@ -5,6 +5,15 @@ When something works, it is removed from this list; when it doesn't, it gets a n
 
 Last updated: 2026-11-29
 
+## Dry master (the master strip: second fader, Wet / Both / Dry)
+- [ ] New project: Wet is lit, the dry fader is at -inf; playback sounds exactly as before.
+- [ ] Put a plugin on the master (e.g. a compressor or a look-ahead limiter), raise the dry fader: its meter moves, the output does not change until Dry or Both is pressed.
+- [ ] Dry: you hear the mix without the master inserts; Both: wet and dry together, in time (no flanging even with a look-ahead plugin on the master). Switching is click-free.
+- [ ] The dry master's polarity button (bottom left of its fader): with Both and a polarity-flipping master plugin, flipping it fixes the thin sound.
+- [ ] The VU meters, LUFS / true peak readouts, Hit Record Meter and Listen suite follow Wet / Both / Dry (they read what leaves the master); each fader's ladder reads its own path.
+- [ ] Export renders what is selected (Both: wet + dry). Save, reopen: dry fader, polarity and Wet / Both / Dry come back. Ctrl+Z undoes them.
+- [ ] The master's level ladders are wider; with the window short, the master strip still fits (VU and correlation give way first).
+
 ## Mixer extras
 - [ ] The small X at the top-left of a track's name removes it: straight away when it has no recorded takes, with a question when it does; on a MIDI track it asks when the track has notes, sounds or an instrument; the last audio track stays. The column now has just Add track and Add MIDI track; in Mixer full screen it is a full strip wide and the buses line up with the channels above.
 - [ ] Mixer full screen (the corner button on the MASTER name plate): only the deck, the overview and the channels show, the strips in two rows (one row when the window is too short); the button again, METERS, or opening a channel's inserts goes back.
