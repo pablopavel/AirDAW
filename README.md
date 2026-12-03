@@ -16,6 +16,13 @@ Built by GitHub Actions ([`.github/workflows/build.yml`](.github/workflows/build
 - Not on macOS / Linux yet: capturing system audio (use a loopback device such as BlackHole on macOS, or a PipeWire /
   PulseAudio monitor source on Linux, as an input instead); ASIO is Windows-only (macOS uses Core Audio, Linux ALSA / JACK).
 
+## Problems and crash reports
+AirDAW keeps an error log: Project > Error log shows the file (`AirDAW-error-log.txt`; Windows `%APPDATA%\AirDAW`, macOS
+`~/Library/Application Support/AirDAW`, Linux `~/.config/AirDAW`). It notes the computer and audio device, warnings,
+audio dropouts and, if AirDAW crashes, a crash report; after a crash AirDAW offers to show it on the next start. Send that
+file with a short description of what you were doing (a [GitHub issue](https://github.com/pablopavel/AirDAW/issues) works).
+It contains no audio and no project contents, only file and device names.
+
 ## Layout
 - `core/`   audio engine, Airwindows host, sessions, recording, export, loudness analysis (no GUI / audio-driver dependency; builds and tests headless)
 - `app/`    the JUCE application: deck, mixer, insert panel, meter dock / reference suite, Listen mode, Display and Plugins panels, MIDI Learn

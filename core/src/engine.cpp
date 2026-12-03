@@ -1,10 +1,14 @@
 #include "airdaw/engine.h"
 #include "airdaw/resample.h"
 #include "airdaw/wav_io.h"
+#include "airdaw/mapped_file.h"
 #include <thread>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <new>
 #if defined(__SSE__) || defined(_M_X64) || defined(_M_IX86)
 #include <xmmintrin.h>
 #define AIRDAW_X86 1
@@ -15,16 +19,18 @@ namespace airdaw {
 static inline float dbToLin(float db) { return db <= -100.f ? 0.f : std::pow(10.f, db * 0.05f); }
 
 Engine::Engine(double sampleRate, int maxBlock) : sr_(sampleRate), maxBlock_(std::clamp(maxBlock, 16, kMaxBlock)) {
-  for (auto& b : busBuf_) for (auto& c : b) c.assign(kMaxBlock, 0.f);
-  for (auto& c : masterBuf_) c.assign(kMaxBlock, 0.f);
-  for (auto& c : refBuf_) c.assign(kMaxBlock, 0.f);
-  for (auto& c : work_) c.assign(kMaxBlock, 0.f);
-  for (auto& t : trackBuf_) for (auto& c : t) c.assign(kMaxBlock, 0.f);
-  for (auto& b : chainBuf_) for (auto& c : b) c.assign(kMaxBlock, 0.f);
+  // Work buffers hold one block: process() never runs more than maxBlock_ samples at a time.
+  const size_t mb = (size_t)maxBlock_;
+  for (auto& b : busBuf_) for (auto& c : b) c.assign(mb, 0.f);
+  for (auto& c : masterBuf_) c.assign(mb, 0.f);
+  for (auto& c : refBuf_) c.assign(mb, 0.f);
+  for (auto& c : work_) c.assign(mb, 0.f);
+  for (auto& t : trackBuf_) for (auto& c : t) c.assign(mb, 0.f);
+  for (auto& b : chainBuf_) for (auto& c : b) c.assign(mb, 0.f);
   for (int m = 0; m < kMidiTracks; ++m) {
     midi_[(size_t)m] = std::make_unique<MidiTrackState>();
     auto& t = *midi_[(size_t)m];
-    for (auto& c : t.buf) c.assign(kMaxBlock, 0.f);
+    for (auto& c : t.buf) c.assign(mb, 0.f);
     t.ch.name = "MIDI " + std::to_string(m + 1); t.ch.stereo = true;
     t.seqUi = std::make_unique<DrumSequence>();
   }
@@ -34,11 +40,47 @@ Engine::Engine(double sampleRate, int maxBlock) : sr_(sampleRate), maxBlock_(std
   master_.name = "MASTER"; master_.stereo = true;
   dry_.name = "DRY"; dry_.stereo = true; dry_.gainDb = -200.f; dry_.smoothGain = 0.f;  // starts turned down
   dryDelay_.l.assign(kMaxDelay, 0.f); dryDelay_.r.assign(kMaxDelay, 0.f);
-  for (auto& c : dryBuf_) c.assign(kMaxBlock, 0.f);
+  for (auto& c : dryBuf_) c.assign(mb, 0.f);
   writer_ = std::make_unique<DiskWriter>(kMaxTracks, (int)sampleRate);
 }
 
-Engine::~Engine() = default;
+Engine::~Engine() {
+  readRun_ = false;
+  if (readTh_.joinable()) readTh_.join();
+}
+
+// Memory used by takes held in memory, across every engine (the live one, an export's copy, one being rebuilt).
+static std::atomic<int64_t> g_takeRam{0};
+static std::atomic<int64_t> g_takeBudget{INT64_MAX};
+void Engine::setTakeMemoryBudget(int64_t bytes) { g_takeBudget = std::max<int64_t>(0, bytes); }
+int64_t Engine::takeMemoryInUse() { return g_takeRam.load(); }
+Take::~Take() { if (ramBytes) g_takeRam -= ramBytes; }
+
+void Engine::readAheadLoop() {
+  std::vector<std::pair<std::shared_ptr<MappedFile>, MappedRef>> live;
+  while (readRun_.load()) {
+    live.clear();
+    {
+      std::lock_guard<std::mutex> lk(readMu_);
+      readList_.erase(std::remove_if(readList_.begin(), readList_.end(), [](const MappedRef& r) { return r.file.expired(); }), readList_.end());
+      for (auto& r : readList_) if (auto f = r.file.lock()) live.emplace_back(std::move(f), r);
+    }
+    const int64_t pos = transport_.pos.load(std::memory_order_relaxed);
+    const int64_t ahead = (int64_t)(sr_ * 4.0), behind = (int64_t)(sr_ * 0.25);
+    const bool loop = transport_.loopOn.load() && transport_.loopOut.load() > transport_.loopIn.load();
+    const int64_t loopIn = transport_.loopIn.load();
+    for (auto& [f, r] : live) {
+      auto span = [&](int64_t a, int64_t z) {
+        a = std::max<int64_t>(0, a - r.start); z = std::min<int64_t>((int64_t)r.frames, z - r.start);
+        if (z > a) f->touch(r.offset + (size_t)a * r.frameBytes, (size_t)(z - a) * r.frameBytes);
+      };
+      span(pos - behind, pos + ahead);
+      if (loop) span(loopIn, loopIn + ahead);
+    }
+    live.clear();  // a take removed meanwhile is unmapped here, not on the audio thread
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  }
+}
 
 // ---------------------------------------------------------------- automation
 void Engine::setAutomation(Automation a) {
@@ -86,6 +128,7 @@ bool Engine::applyAutomation(int64_t pos) {
 void Engine::startRecording(const std::string& folder) {
   std::vector<std::string> names;
   for (auto& t : tracks_) names.push_back(t.name);
+  for (int i = 0; i < kMaxTracks; ++i) if (tracks_[i].armed.load()) writer_->prepare(i);
   writer_->setFolder(folder, names);
   const int bars = std::clamp(metro_.countInBars.load(), 0, 4);
   int64_t ci = 0;
@@ -223,12 +266,46 @@ void Engine::addClick(float* l, float* r, int n, int64_t pos) {
 }
 
 int Engine::addTake(int track, const std::string& path, int64_t start) {
+  takeError_.clear();
   if (track < 0 || track >= kMaxTracks) return -1;
-  WavData w;
-  if (!readWav(path, w)) return -1;
-  auto t = std::make_unique<Take>();
-  t->l = std::move(w.left); t->r = std::move(w.right); t->start = start; t->path = path;
-  takes_[track].push_back(std::move(t));
+  try {
+    auto t = std::make_unique<Take>();
+    t->start = start; t->path = path;
+    std::error_code ec;
+    const auto fileBytes = (int64_t)std::filesystem::file_size(std::filesystem::u8path(path), ec);
+    // In memory while it fits the budget (16-bit files take twice their size as floats); past it, from the file.
+    bool inRam = ec || g_takeRam.load() + 2 * fileBytes <= g_takeBudget.load();
+    auto mapIt = [&] {
+      MappedWav mw;
+      if (!mapWav(path, mw)) return false;
+      t->file = mw.file; t->fileOffset = mw.dataOffset;
+      t->l = {mw.samples, mw.frames, (size_t)mw.channels};
+      if (mw.channels == 2) t->r = {mw.samples + 1, mw.frames, 2};
+      return true;
+    };
+    if (!inRam && !mapIt()) inRam = true;  // not a float file: it can only be played from memory
+    if (inRam) {
+      try {
+        WavData w;
+        if (!readWav(path, w)) return -1;
+        t->ownL = std::move(w.left); t->ownR = std::move(w.right);
+        t->l = {t->ownL.data(), t->ownL.size(), 1};
+        if (!t->ownR.empty()) t->r = {t->ownR.data(), t->ownR.size(), 1};
+        t->ramBytes = (int64_t)(t->ownL.size() + t->ownR.size()) * (int64_t)sizeof(float);
+        g_takeRam += t->ramBytes;
+      } catch (const std::bad_alloc&) {
+        t->ownL = {}; t->ownR = {};
+        if (!mapIt()) { takeError_ = "not enough memory"; return -1; }
+      }
+    }
+    if (t->mapped()) {
+      { std::lock_guard<std::mutex> lk(readMu_); readList_.push_back({t->file, start, t->fileOffset, t->l.size(), 4 * t->l.stride}); }
+      if (!readRun_.exchange(true)) readTh_ = std::thread([this] { readAheadLoop(); });
+    }
+    takes_[track].push_back(std::move(t));
+  } catch (const std::bad_alloc&) {
+    takeError_ = "not enough memory"; return -1;
+  }
   return numTakes(track) - 1;
 }
 
@@ -602,7 +679,10 @@ void Engine::processTrack(int ti, const SegCtx& c) {
   const bool armed = t.armed.load(std::memory_order_relaxed);
   const Take* tk = t.take.load(std::memory_order_acquire);
   const Comp* cp = t.comp.load(std::memory_order_acquire);
-  const bool rec = c.playing && c.recordingOn && armed && c.inRange;
+  bool rec = c.playing && c.recordingOn && armed && c.inRange;
+  // Armed during recording: the track's recording buffer is made off the audio thread first (startRecording makes
+  // them for the tracks armed when recording starts); the take starts once it exists, a few ms later.
+  if (rec && !t.recActive && !writer_->ready(ti)) { writer_->request(ti); rec = false; }
   const bool useTake = c.playing && (tk || cp) && !(armed && (!c.recordingOn || c.inRange));
 
   // The player heard the mix late by the plugin delay, so what comes in now belongs that much earlier.

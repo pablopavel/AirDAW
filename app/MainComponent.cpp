@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "ErrorLog.h"
 #include "PluginCatalog.h"
 #include "ui/FullScreen.h"
 #include "Vst3Insert.h"
@@ -37,6 +38,9 @@ MainComponent::MainComponent(bool snapshotMode) : snapshotMode_(snapshotMode) {
     log_ = std::make_unique<juce::FileLogger>(lf, "AirDAW started " + juce::Time::getCurrentTime().toString(true, true, true, true), 0);
     juce::Logger::setCurrentLogger(log_.get());
   }
+  // Recorded takes are held in memory up to a quarter of the computer's memory (all projects, exports included);
+  // past that they play straight from their files, so a big project does not run a small laptop out of memory.
+  airdaw::Engine::setTakeMemoryBudget((int64_t)juce::SystemStats::getMemorySizeInMegabytes() * 1024 * 1024 / 4);
   const double startT = juce::Time::getMillisecondCounterHiRes();
   auto stamp = [startT](const juce::String& what) {
     juce::Logger::writeToLog(juce::String((int)(juce::Time::getMillisecondCounterHiRes() - startT)) + " ms  " + what);
@@ -238,6 +242,17 @@ MainComponent::MainComponent(bool snapshotMode) : snapshotMode_(snapshotMode) {
   }
   setSize(1600, 1000);
   startTimerHz(30);
+  if (errlog::crashedLastTime() && !snapshotMode_) {
+    juce::Component::SafePointer<MainComponent> sp(this);
+    juce::Timer::callAfterDelay(1500, [sp] {
+      if (!sp) return;
+      juce::AlertWindow::showAsync(juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::WarningIcon)
+          .withTitle("AirDAW closed unexpectedly").withMessage("AirDAW crashed the last time it ran. A report was written to the error log "
+            "(Project > Error log). Sending that file to the developer helps get it fixed.")
+          .withButton("Show the error log", 1).withButton("OK", 0),
+          [](int r) { if (r == 1) errlog::file().revealToUser(); });
+    });
+  }
 }
 
 MainComponent::~MainComponent() {
@@ -548,13 +563,16 @@ void MainComponent::showProjectMenu() {
   m.addItem(7, juce::String(juce::CharPointer_UTF8("Audio settings\xe2\x80\xa6")));
   m.addItem(5, juce::String(juce::CharPointer_UTF8("Load Hit Record Meter\xe2\x80\xa6")));
   m.addItem(6, "Show project folder", sessionFile_ != juce::File());
+  m.addItem(10, juce::String(juce::CharPointer_UTF8("Error log\xe2\x80\xa6")));
   deck_.projectBtn.setToggleState(true, juce::dontSendNotification);  // lit while the menu is open
   m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&deck_.projectBtn), [this](int r) {
     deck_.projectBtn.setToggleState(false, juce::dontSendNotification);
     switch (r) {
       case 1: newSession(); break; case 2: openSession(); break; case 3: saveSession(false); break; case 4: saveSession(true); break;
       case 20: undoStep(false); break; case 21: undoStep(true); break;
-      case 5: chooseMeterPlugin(); break; case 6: sessionFolder().revealToUser(); break; case 7: showAudioSettings(); break; case 8: exportMix(); break; case 9: importAudio(); break; default: break;
+      case 5: chooseMeterPlugin(); break; case 6: sessionFolder().revealToUser(); break; case 7: showAudioSettings(); break; case 8: exportMix(); break; case 9: importAudio(); break;
+      case 10: errlog::line("Error log opened from the Project menu"); errlog::file().revealToUser(); break;
+      default: break;
     }
   });
 }
@@ -562,6 +580,7 @@ void MainComponent::showProjectMenu() {
 // ---------------------------------------------------------------- status
 void MainComponent::note(const juce::String& s, bool warn) {
   notice_ = s; noticeWarn_ = warn || s.startsWith("WARNING") || s.containsIgnoreCase("FAILED");
+  if (noticeWarn_) errlog::line("Warning: " + s);
   noticeUntil_ = juce::Time::getMillisecondCounter() + 6000;
   repaint(0, getHeight() - T().railH() - kFooterH, getWidth(), kFooterH);
 }
@@ -578,6 +597,11 @@ void MainComponent::updateDeviceStatus() {
   const auto cb = bridge_.callbacks.load(std::memory_order_relaxed);
   if (cb != lastCallbacks_) { lastCallbacks_ = cb; lastCallbackSeen_ = now; }
   audioRunning_ = dev != nullptr && dev->isPlaying() && cb != 0 && now - lastCallbackSeen_ < 1000.0;
+  {  // the device in the error log (each change) and in crash reports
+    const auto desc = dev ? dev->getTypeName() + " / " + dev->getName() + ", " + juce::String((int)dev->getCurrentSampleRate()) + " Hz, buffer "
+        + juce::String(dev->getCurrentBufferSizeSamples()) + (audioRunning_ ? "" : " (not running)") : juce::String("no audio device");
+    if (desc != deviceDesc_) { deviceDesc_ = desc; errlog::line("Audio: " + desc); errlog::setContext("Audio", desc); }
+  }
   ctx_.audioRunning = audioRunning_;
   // The saved device dropped out or failed to open: try it again, waiting longer each time (5 s, 10 s, 20 s ... 60 s).
   // Opening a driver blocks the window, so an attempt that takes more than ~1 s means the driver itself is stuck:
@@ -856,7 +880,8 @@ bool MainComponent::saveProjectAs(const juce::File& chosen) {
         auto dst = audio.getChildFile(src.getFileName());
         if (dst.exists()) dst = dst.getNonexistentSibling(false);
         const bool move = fromScratch && src.isAChildOf(scratchFolder());
-        if (!(move ? src.moveFileTo(dst) : src.copyFileTo(dst))) { ++failed; continue; }
+        // A move to another drive copies then deletes; if the delete fails (e.g. the file is in use), keep the copy.
+        if (!(move ? (src.moveFileTo(dst) || src.copyFileTo(dst)) : src.copyFileTo(dst))) { ++failed; continue; }
         ++(move ? moved : copied);
         it = relocated.emplace(src.getFullPathName(), dst.getFullPathName()).first;
       }
@@ -953,6 +978,8 @@ void MainComponent::collectTakes() {
   auto* e = bridge_.engine(); if (!e) return;
   for (auto& t : e->pollFinishedTakes()) {
     int idx = e->addTake(t.track, t.path, t.start);
+    if (idx < 0) note("Take on track " + juce::String(t.track + 1) + " could not be loaded" + (e->takeError().empty() ? juce::String()
+                      : " (" + juce::String(e->takeError()) + ")") + ": its file is kept at " + juce::String::fromUTF8(t.path.c_str()), true);
     if (idx >= 0) {
       // A loop or punch pass recorded over a longer take is comped into its region, so the rest of the song keeps
       // playing; otherwise (first take, or a pass over a take of the same span) it becomes the track's take.
@@ -971,6 +998,35 @@ void MainComponent::collectTakes() {
 void setOwnerWindow(void* child, void* owner);  // Platform.cpp
 double cpuMsThisThread();                        // Platform.cpp
 double cpuMsProcess();
+
+// Every 2 s: how busy the UI thread is (slows the meters on a slow computer) and whether the audio dropped out.
+void MainComponent::checkLoad() {
+  const double cpu = cpuMsThisThread(), wall = juce::Time::getMillisecondCounterHiRes();
+  if (uiWall0_ > 0 && wall > uiWall0_ && !uiSlowLocked_) {
+    const double load = (cpu - uiCpu0_) / (wall - uiWall0_);
+    if (!uiSlow_ && load > 0.5) {
+      uiSlow_ = true; uiQuietChecks_ = 0;
+      errlog::line("Display: the user interface keeps " + juce::String(juce::roundToInt(load * 100)) + "% of a core busy: meters now update 15 times a second");
+    } else if (uiSlow_) {
+      uiQuietChecks_ = load < 0.2 ? uiQuietChecks_ + 1 : 0;
+      if (uiQuietChecks_ >= 5) { uiSlow_ = false; errlog::line("Display: back to 30 updates a second"); }
+    }
+  }
+  uiCpu0_ = cpu; uiWall0_ = wall;
+
+  auto* dev = devices_.getCurrentAudioDevice();
+  const auto ov = bridge_.overloads.load(std::memory_order_relaxed);
+  const int xr = dev ? dev->getXRunCount() : -1;
+  const bool settled = audioRunning_ && wall - bridge_.startedAtMs.load() > 3000.0;  // starting up is not counted
+  const int drops = settled ? (int)(ov - lastOverloads_) + (xr >= 0 && lastXruns_ >= 0 ? juce::jmax(0, xr - lastXruns_) : 0) : 0;
+  lastOverloads_ = ov; lastXruns_ = xr;
+  if (drops > 0 && dev) {
+    const juce::String what = "Audio dropouts (" + juce::String(drops) + " in 2 s): the computer could not keep up at a buffer of "
+        + juce::String(dev->getCurrentBufferSizeSamples()) + " samples. A larger buffer (Project > Audio settings) gives it more time.";
+    if (wall - lastDropNote_ > 60000.0) { lastDropNote_ = wall; note(what, true); }  // logged by note()
+    else errlog::line(what);
+  }
+}
 
 double MainComponent::recordGrid() const {
   if (!props_->getBoolValue("drums.inputQuantise", true)) return 0.0;
@@ -1261,6 +1317,8 @@ void MainComponent::timerCallback() {
   // A secondary window being dragged (the drum machine): the main window updates 5 times a second meanwhile, so the
   // message thread has time for the drag (a full repaint of this window costs ~25 ms).
   if (juce::Time::getMillisecondCounter() - ctx_.windowMovedAt < 300 && tick_ % 6 != 0) return;
+  if (tick_ % 60 == 0) checkLoad();
+  if (uiSlow_ && tick_ % 2) { ++perfSkipped_; return; }  // a slow computer: half the updates
   // Pixel shift (OLED burn-in care, mockup): the whole window moves by up to 2 px every 45 s.
   if (T().pixelShift && !snapshotMode_ && tick_ % (45 * 30) == 0) {
     juce::Random rng;
@@ -2005,6 +2063,14 @@ void MainComponent::runScenario(const juce::String& nameIn) {
       sp->snapHoldUntil_ = 0;
     });
   }
+  if (name == "dropouts") {  // test hook: the audio callback made too slow; the warning shown -> %TEMP%/airdaw-dropouts.txt
+    snapHoldUntil_ = juce::Time::getMillisecondCounter() + 9000;
+    juce::Timer::callAfterDelay(4000, [this] { bridge_.testStallMs = 40; });
+    juce::Timer::callAfterDelay(7500, [this] {
+      bridge_.testStallMs = 0;
+      juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw-dropouts.txt").replaceWithText(notice_ + "\n");
+    });
+  }
   if (name.startsWith("perf")) {  // test hook: CPU use over 4 s (UI thread, whole process), the main timer's cost, a full paint
     // variants: perf-hw (Hardware look), perf-listen (Listen mode), perf-nodock (no meter dock), perf-play (playing)
     if (name.contains("-gs")) { T().applyPreset("garage"); applyTheme(); }
@@ -2013,11 +2079,13 @@ void MainComponent::runScenario(const juce::String& nameIn) {
     if (name.contains("-listen")) setListen(true);
     if (name.contains("-nodock")) { dockShown_ = false; resized(); }
     if (name.contains("-play")) e->transport().playing = true;
+    if (name.contains("-slow")) { uiSlow_ = true; uiSlowLocked_ = true; }  // the slow-computer update rate
+    if (name.contains("-tone")) bridge_.testTone = true;  // moving meters (the test tone into track 1)
     perfSum_ = perfMax_ = 0; perfN_ = 0;
     snapHoldUntil_ = juce::Time::getMillisecondCounter() + 6500;
     juce::Timer::callAfterDelay(1500, [this, name] {
       const double ui0 = cpuMsThisThread(), pr0 = cpuMsProcess(), w0 = juce::Time::getMillisecondCounterHiRes();
-      perfSum_ = perfMax_ = 0; perfN_ = 0;
+      perfSum_ = perfMax_ = 0; perfN_ = 0; perfSkipped_ = 0;
       juce::Timer::callAfterDelay(4000, [this, name, ui0, pr0, w0] {
       const double wall = juce::Time::getMillisecondCounterHiRes() - w0;
       const double ui = (cpuMsThisThread() - ui0) / wall * 100.0, pr = (cpuMsProcess() - pr0) / wall * 100.0;
@@ -2026,7 +2094,8 @@ void MainComponent::runScenario(const juce::String& nameIn) {
       const double paint = juce::Time::getMillisecondCounterHiRes() - t0;
       juce::String o; o << name << ": UI thread " << juce::String(ui, 1) << " % of a core, process " << juce::String(pr, 1) << " %; timer avg "
                         << juce::String(perfSum_ / juce::jmax(1, perfN_), 2) << " ms, max " << juce::String(perfMax_, 2) << " ms over " << perfN_
-                        << " ticks; full paint " << juce::String(paint, 1) << " ms\n";
+                        << " ticks" << (uiSlow_ ? " (slow: " + juce::String(perfSkipped_) + " skipped)" : juce::String())
+                        << "; full paint " << juce::String(paint, 1) << " ms\n";
       juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw-perf.txt").appendText(o);
       });
     });

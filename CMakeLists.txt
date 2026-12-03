@@ -24,6 +24,7 @@ add_library(airdaw_core STATIC
   core/src/fxlib_api.cpp
   core/src/engine.cpp
   core/src/wav_io.cpp
+  core/src/mapped_file.cpp
   core/src/disk_writer.cpp
   core/src/session.cpp
   core/src/work_pool.cpp
@@ -63,7 +64,16 @@ if(AIRDAW_BUILD_APP)
   juce_add_gui_app(AirDAW PRODUCT_NAME "AirDAW" COMPANY_NAME "trashmannightcrawler" ${AIRDAW_ICON_ARGS}
     BUNDLE_ID "com.airdaw.app"
     MICROPHONE_PERMISSION_ENABLED TRUE MICROPHONE_PERMISSION_TEXT "AirDAW records from your audio interface and microphone.")
-  target_sources(AirDAW PRIVATE app/Main.cpp app/MainComponent.cpp app/MainComponent.h app/AudioBridge.h app/Platform.cpp app/Vst3Insert.h app/PluginWindow.h
+  if(MSVC)
+    # Release builds also write AirDAW.pdb (not shipped): it turns a crash report's "AirDAW.exe+0x..." lines into
+    # function names and source lines. Same optimised code; the .pdb must come from the same build as the .exe.
+    target_compile_options(AirDAW PRIVATE $<$<CONFIG:Release>:/Z7>)
+    target_compile_options(airdaw_core PRIVATE $<$<CONFIG:Release>:/Z7>)
+    target_link_options(AirDAW PRIVATE $<$<CONFIG:Release>:/DEBUG:FULL /OPT:REF /OPT:ICF /PDBALTPATH:AirDAW.pdb>)
+  endif()
+  # An error thrown in a UI callback (e.g. out of memory) is logged and reported instead of closing AirDAW.
+  target_compile_definitions(AirDAW PRIVATE JUCE_CATCH_UNHANDLED_EXCEPTIONS=1)
+  target_sources(AirDAW PRIVATE app/Main.cpp app/MainComponent.cpp app/MainComponent.h app/AudioBridge.h app/Platform.cpp app/ErrorLog.cpp app/Vst3Insert.h app/PluginWindow.h
     app/ui/Theme.cpp app/ui/Hardware.cpp app/ui/AirLookAndFeel.cpp app/ui/Widgets.cpp app/ui/Strip.cpp app/ui/Mixer.cpp app/ui/Deck.cpp
     app/ui/Overview.cpp app/ui/InsertPanel.cpp app/ui/DisplayPanel.cpp app/ui/TakesBar.cpp app/ui/AppIcon.cpp
     app/ui/tools/ToolSet.cpp app/ui/tools/Tools.cpp app/ui/tools/HitMeter.cpp app/midi/MidiControl.cpp app/ui/PluginsPanel.cpp

@@ -14,6 +14,17 @@ Last updated: 2026-11-29
 - [ ] Export renders what is selected (Both: wet + dry). Save, reopen: dry fader, polarity and Wet / Both / Dry come back. Ctrl+Z undoes them.
 - [ ] The master's level ladders are wider; with the window short, the master strip still fits (VU and correlation give way first).
 
+## Low-memory and slow computers
+- [ ] Big project on a low-memory laptop (or many long takes): it opens and plays without running out of memory; takes past a quarter of the computer's memory play straight from their files and sound the same; playing from a new position has no clicks after a moment.
+- [ ] Save As of an Untitled project with many takes (files are moved while being played from): the project saves, every take plays afterwards.
+- [ ] Recording: arm a track and record as usual; arm a second track while recording, it records from a moment after arming.
+- [ ] Window down to 1024 x 600: everything still usable (the mixer scrolls, the meter dock folds away).
+- [ ] Audio dropouts: on a slow computer or at a very small buffer, a status message says the computer could not keep up and suggests a larger buffer (at most once a minute).
+
+## Error log (Project > Error log)
+- [ ] Project > Error log shows AirDAW-error-log.txt in Explorer: a line per start (version, Windows, CPU, memory), the audio device, warnings shown in the status bar.
+- [ ] After a crash (e.g. end AirDAW from Task Manager does not count; a real crash does), the next start says "AirDAW closed unexpectedly" and offers to show the log, which ends with a crash report.
+
 ## Mixer extras
 - [ ] The small X at the top-left of a track's name removes it: straight away when it has no recorded takes, with a question when it does; on a MIDI track it asks when the track has notes, sounds or an instrument; the last audio track stays. The column now has just Add track and Add MIDI track; in Mixer full screen it is a full strip wide and the buses line up with the channels above.
 - [ ] Mixer full screen (the corner button on the MASTER name plate): only the deck, the overview and the channels show, the strips in two rows (one row when the window is too short); the button again, METERS, or opening a channel's inserts goes back.

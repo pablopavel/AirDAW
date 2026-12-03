@@ -37,9 +37,14 @@ class DiskWriter {
   DiskWriter(int numTracks, int sampleRate);
   ~DiskWriter();
   void setFolder(const std::string& dir, const std::vector<std::string>& trackNames);  // UI thread, before recording
+  // Makes a track's recording buffer (~8 MB, made once and kept): the UI thread before recording, or the writer
+  // thread when the audio thread asks for it (request()). Tracks never armed use no memory for it.
+  void prepare(int track);
 
   // audio thread
-  void beginTake(int track, int64_t startPos, int channels);
+  bool ready(int track) const { return recs_[track]->ring.load(std::memory_order_acquire) != nullptr; }
+  void request(int track) { recs_[track]->want.store(true, std::memory_order_relaxed); }  // writer thread makes it
+  void beginTake(int track, int64_t startPos, int channels);  // only once ready()
   void push(int track, const float* l, const float* r, int n, int channels);  // r ignored for mono
   void endTake(int track);
 
@@ -52,7 +57,9 @@ class DiskWriter {
  private:
   struct Marker { uint64_t atCount; int64_t start; int channels; };  // start<0 => end of take
   struct Rec {
-    FloatRing ring{1u << 21};  // 2M floats: ~10 s of stereo @96k of slack if the disk stalls
+    std::atomic<FloatRing*> ring{nullptr};  // 2M floats: ~10 s of stereo @96k of slack if the disk stalls
+    std::unique_ptr<FloatRing> ringOwn;     // made by prepare()
+    std::atomic<bool> want{false};
     Spsc<Marker, 64> markers;
     // writer-thread state
     bool hasPending = false; Marker pending{};
@@ -67,6 +74,7 @@ class DiskWriter {
   std::vector<std::unique_ptr<Rec>> recs_;
   std::string dir_; std::vector<std::string> names_;
   std::atomic<uint64_t> dropped_{0};
+  std::mutex prepMu_;
   std::mutex mu_; std::vector<FinishedTake> finished_; std::vector<std::string> errors_;
   std::atomic<bool> run_{true};
   std::thread th_;

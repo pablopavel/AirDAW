@@ -132,7 +132,7 @@ class MainComponent : public juce::Component, public juce::DragAndDropContainer,
   juce::String sysError_;
   juce::Component::SafePointer<juce::Component> keysOn_;  // the window this listens to for shortcuts
   juce::uint32 snapHoldUntil_ = 0;
-  double perfSum_ = 0, perfMax_ = 0; int perfN_ = 0;  // the main timer's cost (test hook "perf")  // test hook: the snapshot waits until then  // the last system audio error shown
+  double perfSum_ = 0, perfMax_ = 0; int perfN_ = 0, perfSkipped_ = 0;  // the main timer's cost (test hook "perf")  // test hook: the snapshot waits until then  // the last system audio error shown
   std::function<void()> onImportDone;  // test hook
  public:
   bool isInterestedInFileDrag(const juce::StringArray& files) override;
@@ -221,8 +221,16 @@ class MainComponent : public juce::Component, public juce::DragAndDropContainer,
   bool metroDefaulted_ = false;  // the remembered click settings went onto the first engine
   std::shared_ptr<juce::FileChooser> chooser_;
   bool recoveryChecked_ = false, audioRunning_ = false;
+  // Slow computers: when the main timer and painting keep the UI thread over half busy, meters and the playhead
+  // update 15 instead of 30 times a second (uiSlow_). Checked every 2 s.
+  bool uiSlow_ = false, uiSlowLocked_ = false;
+  int uiQuietChecks_ = 0;
+  double uiCpu0_ = 0, uiWall0_ = 0;
+  // Dropouts: counts already reported, when the user was last told.
+  juce::uint32 lastOverloads_ = 0; int lastXruns_ = -1; double lastDropNote_ = -1e9;
+  void checkLoad();
   bool autoOn_ = false; int autoId_ = 3, autoKeep_ = 10;  // autoKeep_: auto-saves kept per project
-  juce::String lastAutoSave_, initError_, status_, notice_;
+  juce::String lastAutoSave_, initError_, status_, notice_, deviceDesc_;
   // Cloud backup (Audio settings): each save / auto-save is copied into a synced folder (CloudBackup.h).
   CloudBackup cloud_;
   bool cloudOn_ = false, cloudPending_ = false;  // pending: asked for while recording, done when it stops

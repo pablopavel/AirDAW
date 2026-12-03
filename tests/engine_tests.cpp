@@ -1000,6 +1000,54 @@ static void testDryMaster() {
   std::printf("dry master: wet / dry / both, lined up with master plugin delay, polarity, master tap, saved, undo\n");
 }
 
+// Takes past the memory budget play straight from their files (the same samples); recording buffers exist only for
+// tracks that were armed.
+static bool g_mappedRun = false;  // --mapped
+static void testTakeMemory() {
+  Engine::setTakeMemoryBudget(INT64_MAX);
+  auto dir = tmpDir();
+  auto make = [&](const std::string& name, int ch, int bits, int frames) {
+    WavWriter w; w.open(dir + "/" + name, ch, (int)SR, bits); std::vector<float> s((size_t)frames * ch);
+    for (int i = 0; i < frames; ++i) for (int c = 0; c < ch; ++c) s[(size_t)(i * ch + c)] = sigAt(i) * (c ? -0.5f : 1.f);
+    w.write(s.data(), (size_t)frames); w.close(); return dir + "/" + name;
+  };
+  const auto mono = make("m.wav", 1, 32, 30000), stereo = make("s.wav", 2, 32, 30000), pcm = make("p.wav", 1, 24, 30000);
+  const int64_t before = Engine::takeMemoryInUse();
+  auto mix = [&](Engine& e) {
+    e.setActiveTake(0, e.addTake(0, mono, 500)); e.setActiveTake(1, e.addTake(1, stereo, 0)); e.setActiveTake(2, e.addTake(2, pcm, 1000));
+    e.track(1).stereo = true; e.transport().play(); long k = 0; std::vector<float> L, R; stream2(e, k, 32000, L, R); e.transport().stop();
+    L.insert(L.end(), R.begin(), R.end()); return L;
+  };
+  std::vector<float> inRam, fromFile;
+  { Engine e(SR); inRam = mix(e);
+    CHECK(!e.takeAt(0, 0)->mapped() && !e.takeAt(1, 0)->mapped() && Engine::takeMemoryInUse() - before == (30000 + 60000 + 30000) * 4,
+          "take memory: within the budget takes are in memory and counted (%lld)", (long long)(Engine::takeMemoryInUse() - before)); }
+  CHECK(Engine::takeMemoryInUse() == before, "take memory: freed with the engine");
+  Engine::setTakeMemoryBudget(0);
+  { Engine e(SR); fromFile = mix(e);
+    CHECK(e.takeAt(0, 0)->mapped() && e.takeAt(1, 0)->mapped() && !e.takeAt(2, 0)->mapped() && e.takeAt(1, 0)->l.size() == 30000
+          && e.takeAt(1, 0)->r.size() == 30000 && e.takeAt(1, 0)->r[100] == sigAt(100) * -0.5f,
+          "take memory: past the budget float takes play from their files (24-bit ones stay in memory)");
+    // Save As moves a recording while it is mapped.
+    std::error_code ec; std::filesystem::rename(std::filesystem::u8path(stereo), std::filesystem::u8path(dir + "/moved.wav"), ec);
+    CHECK(!ec && e.takeAt(1, 0)->r[200] == sigAt(200) * -0.5f, "take memory: a mapped take's file can be moved (%s)", ec.message().c_str()); }
+  Engine::setTakeMemoryBudget(g_mappedRun ? 0 : INT64_MAX);
+  CHECK(inRam == fromFile && peakOf(inRam, 0) > 0.1f, "take memory: the mix is identical played from memory or from the files");
+  { Engine e(SR); CHECK(e.addTake(0, dir + "/missing.wav", 0) < 0 && e.takeError().empty(), "take memory: a missing file is not an out-of-memory error"); }
+
+  { DiskWriter w(4, (int)SR); CHECK(!w.ready(0) && !w.ready(3), "recording buffers: none until a track is armed");
+    w.prepare(2); CHECK(w.ready(2) && !w.ready(0), "recording buffers: made for the armed track only"); }
+  { // armed while recording: the take starts once its buffer exists (made by the writer thread)
+    Engine e(SR); e.track(0).inputL = 0; e.track(0).armed = true; e.track(1).inputL = 0;
+    long k = 0; e.startRecording(dir); stream(e, k, 4000);
+    e.track(1).armed = true; stream(e, k, 800);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50)); stream(e, k, 8000); e.stopRecording(); stream(e, k, 200); e.flushRecording();
+    auto fin = e.pollFinishedTakes(); const FinishedTake* t1 = nullptr; for (auto& f : fin) if (f.track == 1) t1 = &f;
+    CHECK(fin.size() == 2 && t1 && t1->start >= 4000 && t1->start < 12800 && t1->droppedFrames == 0 && e.droppedFrames() == 0,
+          "recording buffers: a track armed mid-recording records (from %lld)", t1 ? (long long)t1->start : -1LL); }
+  std::printf("take memory: budget, takes from files sample-identical, movable while mapped; recording buffers on arming\n");
+}
+
 // The engine's largest block (the audio device's buffer size): hosted plugins are told it and never get more,
 // whatever the device or the export hands the engine.
 struct BlockSpy : InsertProcessor {
@@ -1100,7 +1148,9 @@ static void testMidiAndDelay() {
   std::printf("MIDI tracks and plugin delay compensation: instrument notes, stop, live input, save / load; aligned paths, buses, export\n");
 }
 
-int main() {
+int main(int argc, char** argv) {
+  // --mapped: every float take is played from its file (the low-memory path), for the whole suite
+  if (argc > 1 && std::string(argv[1]) == "--mapped") { g_mappedRun = true; Engine::setTakeMemoryBudget(0); std::printf("(takes played from their files)\n"); }
   // 1. Registry
   auto fx = listEffects();
   std::printf("Airwindows effects in registry: %zu\n", fx.size());
@@ -1222,6 +1272,7 @@ int main() {
   testPolarityAndReference();
   testDryMaster();
   testMaxBlock();
+  testTakeMemory();
   testFxLibrary();
   testComping();
 

@@ -8,7 +8,9 @@
 #include <array>
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 #include "airdaw/automation.h"
 #include "airdaw/drums.h"
@@ -33,9 +35,33 @@ inline bool isMidiId(int id) { return id >= kMidiBase && id < kMidiBase + kMidiT
 
 enum class Route : int { Master = 0, Bus1, Bus2, Bus3, Bus4 };  // value-1 = bus index
 
-// A recorded take, held in RAM for playback (streaming from disk comes later).
+// One channel of a take: samples in memory, or read in place from the take's file (memory-mapped, interleaved:
+// `stride` floats apart). Read-only, like a vector: size(), empty(), [i].
+struct SampleView {
+  const float* p = nullptr; size_t n = 0, stride = 1;
+  float operator[](size_t i) const { return p[i * stride]; }
+  size_t size() const { return n; }
+  bool empty() const { return n == 0; }
+};
+class MappedFile;
+
+// A recorded take. Its samples are held in memory while the takes of all engines fit the memory budget
+// (Engine::setTakeMemoryBudget); past it, a 32-bit float take is played straight from its file, which the OS loads
+// as needed (a read-ahead thread loads the part about to play). The samples are the same either way.
 // `keep` is the user's star in the takes bar (UI thread only; saved in sessions).
-struct Take { std::vector<float> l, r; int64_t start = 0; std::string path; bool keep = false; };
+struct Take {
+  SampleView l, r;  // r empty for mono
+  int64_t start = 0; std::string path; bool keep = false;
+  std::vector<float> ownL, ownR;       // the samples, when in memory
+  std::shared_ptr<MappedFile> file;    // the mapped file, when played from disk
+  size_t fileOffset = 0;               // where the samples start in it
+  int64_t ramBytes = 0;                // counted against the budget
+  Take() = default;
+  Take(const Take&) = delete;
+  Take& operator=(const Take&) = delete;
+  ~Take();
+  bool mapped() const { return file != nullptr; }
+};
 
 // Comping: parts of a track's timeline played from chosen takes (e.g. take 2 in the verse, take 4 in the chorus).
 // Sections are sorted and never overlap. Outside them the track plays its active take, or silence.
@@ -191,8 +217,14 @@ class Engine {
   std::vector<std::string> pollRecordingErrors() { return writer_->pollErrors(); }  // takes that could not be written
   void flushRecording() { writer_->flushAndWait(); }
   uint64_t droppedFrames() const { return writer_->droppedFrames(); }
-  // Loads a WAV as a take for a track; returns its index or -1. Takes live until the engine is destroyed.
+  // Loads a WAV as a take for a track; returns its index or -1 (takeError() says why). Takes live until the engine
+  // is destroyed.
   int addTake(int track, const std::string& path, int64_t startSample);
+  const std::string& takeError() const { return takeError_; }  // the last addTake failure ("" = file unreadable)
+  // How much memory the takes of all engines may use (bytes); takes past it are played from their files.
+  // Default: unlimited. The app sets a share of the computer's memory.
+  static void setTakeMemoryBudget(int64_t bytes);
+  static int64_t takeMemoryInUse();
   void setActiveTake(int track, int index);  // -1 = none
   // Take list of the current session. Indices are relative to the list (what sessions save).
   int numTakes(int track) const { return (int)takes_[track].size() - takeBase_[track]; }
@@ -359,6 +391,13 @@ class Engine {
   std::array<std::array<std::unique_ptr<InsertProcessor>, kMaxInserts>, kMaxTracks + kNumBuses + 1 + kMidiTracks> owned_;  // + master, MIDI
   std::vector<std::unique_ptr<InsertProcessor>> retiring_;
   int maxBlock_ = kMaxBlock;
+  std::string takeError_;
+  // Read-ahead for takes played from their files: a thread that loads the next few seconds from the play position
+  // (and the loop start) so the audio thread rarely waits for the disk. Started with the first such take.
+  struct MappedRef { std::weak_ptr<MappedFile> file; int64_t start; size_t offset, frames, frameBytes; };
+  std::mutex readMu_; std::vector<MappedRef> readList_;
+  std::thread readTh_; std::atomic<bool> readRun_{false};
+  void readAheadLoop();
   InsertFactory factory_;  // removed, awaiting return from audio thread
   Spsc<Cmd, 1024> toAudio_;
   Spsc<InsertProcessor*, 1024> fromAudio_;

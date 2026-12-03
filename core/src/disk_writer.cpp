@@ -17,19 +17,31 @@ void DiskWriter::setFolder(const std::string& dir, const std::vector<std::string
   dir_ = dir; for (size_t i = 0; i < names.size() && i < names_.size(); ++i) names_[i] = names[i];
 }
 
-void DiskWriter::beginTake(int t, int64_t startPos, int ch) { recs_[t]->markers.push({recs_[t]->ring.written(), startPos, ch}); }
-void DiskWriter::endTake(int t) { recs_[t]->markers.push({recs_[t]->ring.written(), -1, 0}); }
+void DiskWriter::prepare(int t) {
+  if (t < 0 || t >= (int)recs_.size() || ready(t)) return;
+  std::lock_guard<std::mutex> l(prepMu_);
+  Rec& rc = *recs_[t];
+  if (!rc.ringOwn) { rc.ringOwn = std::make_unique<FloatRing>(1u << 21); rc.ring.store(rc.ringOwn.get(), std::memory_order_release); }
+}
+
+void DiskWriter::beginTake(int t, int64_t startPos, int ch) {
+  if (auto* ring = recs_[t]->ring.load(std::memory_order_acquire)) recs_[t]->markers.push({ring->written(), startPos, ch});
+}
+void DiskWriter::endTake(int t) {
+  if (auto* ring = recs_[t]->ring.load(std::memory_order_acquire)) recs_[t]->markers.push({ring->written(), -1, 0});
+}
 
 void DiskWriter::push(int t, const float* l, const float* r, int n, int ch) {
   Rec& rc = *recs_[t];
+  FloatRing* ring = rc.ring.load(std::memory_order_acquire);
   const size_t need = (size_t)n * ch;
-  if (rc.ring.freeSpace() < need) { dropped_ += n; rc.droppedTake += n; return; }
-  if (ch == 1) { rc.ring.write(l, n); return; }
+  if (!ring || ring->freeSpace() < need) { dropped_ += n; rc.droppedTake += n; return; }
+  if (ch == 1) { ring->write(l, n); return; }
   float tmp[512];
   for (int i = 0; i < n; i += 256) {
     int m = std::min(256, n - i);
     for (int k = 0; k < m; ++k) { tmp[2 * k] = l[i + k]; tmp[2 * k + 1] = r[i + k]; }
-    rc.ring.write(tmp, (size_t)m * 2);
+    ring->write(tmp, (size_t)m * 2);
   }
 }
 
@@ -63,15 +75,18 @@ std::vector<std::string> DiskWriter::pollErrors() {
 
 void DiskWriter::sweep(int t, std::vector<float>& tmp) {
   Rec& rc = *recs_[t];
+  if (rc.want.exchange(false, std::memory_order_relaxed)) prepare(t);
+  FloatRing* ring = rc.ring.load(std::memory_order_acquire);
+  if (!ring) return;  // never armed: no buffer, nothing to write
   for (;;) {
     if (!rc.hasPending && rc.markers.pop(rc.pending)) rc.hasPending = true;
-    uint64_t popped = rc.ring.written() - rc.ring.readable();
-    uint64_t limit = rc.hasPending ? rc.pending.atCount : rc.ring.written();
-    size_t avail = (size_t)std::min<uint64_t>(limit - popped, rc.ring.readable());
+    uint64_t popped = ring->written() - ring->readable();
+    uint64_t limit = rc.hasPending ? rc.pending.atCount : ring->written();
+    size_t avail = (size_t)std::min<uint64_t>(limit - popped, ring->readable());
     size_t frameSize = (size_t)std::max(1, rc.channels);
     if (avail >= frameSize) {
       size_t take = std::min(avail, tmp.size()); take -= take % frameSize;
-      rc.ring.read(tmp.data(), take);
+      ring->read(tmp.data(), take);
       if (rc.wav.isOpen()) rc.wav.write(tmp.data(), take / frameSize);
       continue;
     }
@@ -112,7 +127,7 @@ std::vector<FinishedTake> DiskWriter::pollFinished() {
 void DiskWriter::flushAndWait() {
   for (int i = 0; i < 500; ++i) {  // up to ~2 s
     bool idle = true;
-    for (auto& r : recs_) idle &= (r->ring.readable() == 0 && r->markers.empty());
+    for (auto& r : recs_) { auto* ring = r->ring.load(); idle &= ((!ring || ring->readable() == 0) && r->markers.empty()); }
     if (idle) { std::this_thread::sleep_for(std::chrono::milliseconds(15)); return; }
     std::this_thread::sleep_for(std::chrono::milliseconds(4));
   }

@@ -330,7 +330,7 @@ static void applyChannel(Engine& e, int id, const JVal& j, const std::string& ba
     if (auto* tk = j.get("takes")) for (auto& q : tk->a) {
       std::string p = q.text("path"); if (!P(p).is_absolute()) p = S(P(baseDir) / P(p));
       int idx = e.addTake(id, p, (int64_t)q.num("start", 0));
-      if (idx < 0) warnings.push_back("missing take: " + p);
+      if (idx < 0) warnings.push_back((e.takeError().empty() ? "missing take: " : "take not loaded (" + e.takeError() + "): ") + p);
       else e.setTakeKeep(id, idx, q.flag("keep", false));
       mapIdx.push_back(idx);
     }
@@ -535,7 +535,8 @@ static void applyChannelDiff(Engine& e, int id, const JVal& tgt, const JVal& cur
     if (auto* tk = tgt.get("takes")) for (auto& q : tk->a) {
       const std::string p = q.text("path");
       int idx = e.addTake(id, p, (int64_t)q.num("start", 0));
-      if (idx < 0) warnings.push_back("missing take: " + p); else e.setTakeKeep(id, idx, q.flag("keep", false));
+      if (idx < 0) warnings.push_back((e.takeError().empty() ? "missing take: " : "take not loaded (" + e.takeError() + "): ") + p);
+      else e.setTakeKeep(id, idx, q.flag("keep", false));
       mapIdx.push_back(idx);
     }
   }

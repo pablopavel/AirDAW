@@ -6,7 +6,10 @@
 #include <memory>
 #include <mutex>
 #include <vector>
+#include <thread>
+#include <chrono>
 #include <filesystem>
+#include "ErrorLog.h"
 #include "airdaw/engine.h"
 #include "airdaw/session.h"
 #include "SystemCapture.h"
@@ -66,6 +69,7 @@ class AudioBridge : public juce::AudioIODeviceCallback {
     zero_.assign(airdaw::kMaxBlock, 0.f); sysL_.assign(airdaw::kMaxBlock, 0.f); sysR_.assign(airdaw::kMaxBlock, 0.f);
     systemAudio.setOutputRate(sr);
     bufferSize_ = buf;
+    startedAtMs = juce::Time::getMillisecondCounterHiRes();
     latency_ = d->getInputLatencyInSamples() + d->getOutputLatencyInSamples();
   }
   void audioDeviceStopped() override {}
@@ -73,6 +77,19 @@ class AudioBridge : public juce::AudioIODeviceCallback {
   void audioDeviceIOCallbackWithContext(const float* const* in, int nIn, float* const* out, int nOut,
                                         int n, const juce::AudioIODeviceCallbackContext&) override {
     callbacks.fetch_add(1, std::memory_order_relaxed);
+    errlog::markAudioThread();  // crash reports say whether the audio thread crashed
+    // A callback that takes longer than the audio it covers means the output ran dry: a dropout (a click).
+    const auto t0 = juce::Time::getHighResolutionTicks();
+    struct Overload {
+      AudioBridge& b; juce::int64 t0; int n;
+      ~Overload() {
+        const double ms = juce::Time::highResolutionTicksToSeconds(juce::Time::getHighResolutionTicks() - t0) * 1000.0;
+        const double budget = n * 1000.0 / b.sr_;
+        if (ms > budget) b.overloads.fetch_add(1, std::memory_order_relaxed);
+        b.busyPermille.store((int)juce::jmin(9999.0, ms / budget * 1000.0), std::memory_order_relaxed);
+      }
+    } overload{*this, t0, n};
+    if (const int stall = testStallMs.load(std::memory_order_relaxed)) std::this_thread::sleep_for(std::chrono::milliseconds(stall));
     auto* e = engine();
     if (!e) { for (int c = 0; c < nOut; ++c) juce::FloatVectorOperations::clear(out[c], n); return; }
     const bool sys = systemAudio.active() && n <= airdaw::kMaxBlock && !sysL_.empty();
@@ -117,6 +134,12 @@ class AudioBridge : public juce::AudioIODeviceCallback {
   }
 
   int bufferSamples() const { return bufferSize_; }
+  // Dropouts: audio callbacks that took longer than the audio they cover (counted since the app started), and how
+  // busy the last one was (permille of its time; over 1000 = too slow).
+  std::atomic<juce::uint32> overloads{0};
+  std::atomic<int> busyPermille{0};
+  std::atomic<double> startedAtMs{0.0};  // when the device last started (the first moments are not counted)
+  std::atomic<int> testStallMs{0};       // test hook "dropouts": each callback waits this long
   int deviceLatencySamples() const { return latency_; }
   double sampleRate() const { return sr_; }
 

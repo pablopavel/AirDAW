@@ -1,2 +1,4 @@
 build/
 third_party/airwindows/
+dist/symbols/
+__pycache__/

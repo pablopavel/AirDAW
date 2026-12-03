@@ -1,4 +1,5 @@
 #include <juce_gui_basics/juce_gui_basics.h>
+#include "ErrorLog.h"
 #include "MainComponent.h"
 #include "PluginCatalog.h"
 #include "ui/AppIcon.h"
@@ -8,6 +9,8 @@
 //   AirDAW.exe <project.airdaw>   open that project (what Explorer passes on double-click / "Open with").
 //   --snapshot <file.png> [--scenario <name>] [--size <W>x<H>]   test hook: set up a UI state, save a picture, quit.
 //   --render-icon <folder>   write the application icon PNGs (resources/icon) and quit.
+//   --crash-test / --oom-test   test hooks (with --snapshot): crash on purpose, or throw out-of-memory in a UI callback,
+//   to check the error log.
 
 // The first argument that names an existing .airdaw file (Explorer quotes paths with spaces).
 static juce::File projectArg(const juce::String& commandLine) {
@@ -48,16 +51,39 @@ class AirDawApp : public juce::JUCEApplication {
       setApplicationReturnValue(ui::renderAppIcons(juce::File::getCurrentWorkingDirectory().getChildFile(iconDir)) ? 0 : 1);
       quit(); return;
     }
+    errlog::start(snap.isNotEmpty(), getApplicationVersion());
     window_ = std::make_unique<Window>(snap.isNotEmpty());
     if (size.containsChar('x')) window_->setSize(size.upToFirstOccurrenceOf("x", false, false).getIntValue(),
                                                  size.fromFirstOccurrenceOf("x", false, false).getIntValue());
     if (const auto f = projectArg(getCommandLineParameters()); f != juce::File()) window_->content->openOnStart(f);
     if (snap.isNotEmpty()) window_->content->takeSnapshot(juce::File(snap), arg("--scenario"));
     else window_->setFull(true);  // opens full screen (Esc or the Full key leaves it)
+    if (snap.isNotEmpty() && args.contains("--crash-test"))
+      juce::Timer::callAfterDelay(800, [] { errlog::line("crash test: writing through a null pointer"); volatile int* p = nullptr; *p = 1; });
+    if (snap.isNotEmpty() && args.contains("--oom-test"))  // out of memory in a UI callback: reported, AirDAW keeps running
+      juce::Timer::callAfterDelay(800, [] { static bool done = false; if (done) return; done = true; errlog::line("oom test: throwing std::bad_alloc"); throw std::bad_alloc(); });
   }
   void shutdown() override {
     ui::fullscreen::isOn = [] { return false; }; ui::fullscreen::set = [](bool) {};
+    const bool ran = window_ != nullptr;
     window_.reset();
+    if (ran) errlog::stop();
+  }
+  // An error thrown in a UI callback and not handled there (e.g. out of memory): logged; AirDAW keeps running.
+  void unhandledException(const std::exception* e, const juce::String& file, int line) override {
+    const bool oom = dynamic_cast<const std::bad_alloc*>(e) != nullptr;
+    errlog::line(juce::String("Error caught: ") + (oom ? "out of memory" : e ? e->what() : "unknown error") + " (" + juce::File(file).getFileName() + ":" + juce::String(line) + ")");
+    static juce::uint32 lastShown = 0;
+    const auto now = juce::Time::getMillisecondCounter();
+    if (now - lastShown < 10000 || !window_) return;  // one message, not one per repaint
+    lastShown = now;
+    juce::AlertWindow::showAsync(juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::WarningIcon)
+        .withTitle(oom ? "Out of memory" : "Something went wrong")
+        .withMessage(oom ? "The computer ran out of memory for what AirDAW was doing. Save your project, then close other programs or "
+                           "remove unused takes. The details are in the error log (Project > Error log)."
+                         : "AirDAW hit an error and stopped what it was doing. Save your project. The details are in the error log "
+                           "(Project > Error log).")
+        .withButton("OK", 0), nullptr);
   }
   // Close button, Alt+F4, Cmd+Q, logout: asks first when there is recorded audio that was never saved.
   void systemRequestedQuit() override {
@@ -72,7 +98,7 @@ class AirDawApp : public juce::JUCEApplication {
       content = new MainComponent(snapshot);
       setContentOwned(content, false);
       setResizable(true, false);
-      setResizeLimits(1100, 700, 16000, 10000);
+      setResizeLimits(1024, 600, 16000, 10000);  // small laptop screens (1024 x 600) fit
       auto area = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userArea;
       centreWithSize(juce::jmin(1760, area.getWidth() * 92 / 100), juce::jmin(1060, area.getHeight() * 92 / 100));
       setVisible(true);
