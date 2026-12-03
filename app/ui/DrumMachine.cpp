@@ -822,7 +822,7 @@ void DrumContent::chooseInstrument(int index) {
   auto* e = ctx.engine(); if (!e || index < 0 || index >= (int)instList_.size()) return;
   const auto d = instList_[(size_t)index];
   juce::String err;
-  auto p = Vst3Insert::load(juce::File(d.fileOrIdentifier), e->sampleRate(), err, PluginCatalog::get().severalInFile(d) ? d.name : juce::String());
+  auto p = Vst3Insert::load(juce::File(d.fileOrIdentifier), e->sampleRate(), e->maxBlock(), err, PluginCatalog::get().severalInFile(d) ? d.name : juce::String());
   if (!p || !p->isInstrument()) { ctx.note("Could not load " + d.name + (err.isNotEmpty() ? ": " + err : juce::String())); return; }
   if (!e->setInstrument(track, std::move(p))) { ctx.note("Could not load " + d.name); return; }
   ctx.note("MIDI " + juce::String(track + 1) + ": " + d.name);

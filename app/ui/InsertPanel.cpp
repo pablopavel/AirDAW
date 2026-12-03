@@ -753,7 +753,7 @@ class AddCard : public juce::Component {
           if (!sp) return;
           auto* e = ctx_.engine(); if (!e) return;
           juce::String err;
-          auto p = Vst3Insert::load(juce::File(d.fileOrIdentifier), e->sampleRate(), err, several ? d.name : juce::String());
+          auto p = Vst3Insert::load(juce::File(d.fileOrIdentifier), e->sampleRate(), e->maxBlock(), err, several ? d.name : juce::String());
           if (!p) { ctx_.note("Could not load " + d.name + (err.isNotEmpty() ? ": " + err : juce::String())); return; }
           const int lat = p->latencySamples();
           if (!e->setInsertProcessor(ch_, slot_, std::move(p))) { ctx_.note("Could not load " + d.name); return; }

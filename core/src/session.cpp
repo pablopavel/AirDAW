@@ -213,7 +213,7 @@ static void applyMidiTrack(Engine& e, int m, const JVal& d, const std::string& b
   auto* cur = e.instrument(m);
   if (id.empty()) { if (cur) e.setInstrument(m, nullptr); return; }
   if (!(undo && cur && cur->sessionId() == id)) {
-    std::unique_ptr<InsertProcessor> p = e.insertFactory() ? e.insertFactory()(id, e.sampleRate()) : nullptr;
+    std::unique_ptr<InsertProcessor> p = e.insertFactory() ? e.insertFactory()(id, e.sampleRate(), e.maxBlock()) : nullptr;
     if (!p || !p->isInstrument() || !e.setInstrument(m, std::move(p))) {
       warnings.push_back("MIDI track " + std::to_string(m + 1) + ": instrument '" + id + "' could not be loaded");
       if (cur) e.setInstrument(m, nullptr);
@@ -295,7 +295,7 @@ static void createInsert(Engine& e, int id, const JVal& f, std::vector<std::stri
   int slot = (int)f.num("slot", -1); std::string name = f.text("effect");
   bool made;
   if (name.find(':') != std::string::npos) {  // hosted plugin, e.g. "vst3:/path/Meter.vst3"
-    std::unique_ptr<InsertProcessor> p = e.insertFactory() ? e.insertFactory()(name, e.sampleRate()) : nullptr;
+    std::unique_ptr<InsertProcessor> p = e.insertFactory() ? e.insertFactory()(name, e.sampleRate(), e.maxBlock()) : nullptr;
     made = p && e.setInsertProcessor(id, slot, std::move(p));
   } else made = e.setInsert(id, slot, name);
   if (!made) { warnings.push_back("plugin '" + name + "' on " + chan(e, id).name + " could not be loaded"); return; }

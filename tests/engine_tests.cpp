@@ -1000,6 +1000,39 @@ static void testDryMaster() {
   std::printf("dry master: wet / dry / both, lined up with master plugin delay, polarity, master tap, saved, undo\n");
 }
 
+// The engine's largest block (the audio device's buffer size): hosted plugins are told it and never get more,
+// whatever the device or the export hands the engine.
+struct BlockSpy : InsertProcessor {
+  std::string n = "BlockSpy"; std::vector<FxParamInfo> ps; bool bp = false; int prepared, most = 0; long seen = 0;
+  explicit BlockSpy(int maxBlock) : prepared(maxBlock) {}
+  const std::string& name() const override { return n; }
+  std::string sessionId() const override { return "test:spy"; }
+  int numParams() const override { return 0; } const std::vector<FxParamInfo>& params() const override { return ps; }
+  void setParam(int, float) override {} float getParam(int) const override { return 0.f; }
+  std::string paramDisplay(int) override { return {}; } void setBypass(bool b) override { bp = b; } bool bypassed() const override { return bp; }
+  void process(float*, float*, int k) override { most = std::max(most, k); seen += k; }
+};
+
+static void testMaxBlock() {
+  CHECK(Engine(SR).maxBlock() == kMaxBlock && Engine(SR, 4).maxBlock() == 16 && Engine(SR, 1 << 20).maxBlock() == kMaxBlock,
+        "max block: defaults to kMaxBlock, kept within 16..kMaxBlock");
+  auto spy = [](Engine& x, int ch) { return dynamic_cast<BlockSpy*>(x.insertAt(ch, 0)); };
+  Engine e(SR, 128); e.track(0).inputL = 0; e.track(0).armed = true;
+  e.setInsertFactory([](const std::string& id, double, int mb) -> std::unique_ptr<InsertProcessor> { return id == "test:spy" ? std::make_unique<BlockSpy>(mb) : nullptr; });
+  e.setInsertProcessor(0, 0, std::make_unique<BlockSpy>(e.maxBlock())); e.setInsertProcessor(200, 0, std::make_unique<BlockSpy>(e.maxBlock()));
+  long k = 0; stream(e, k, 5000, 1000);  // the device hands over 1000 samples at a time
+  CHECK(spy(e, 0) && spy(e, 200) && spy(e, 0)->most == 128 && spy(e, 200)->most == 128 && spy(e, 200)->seen == 5000,
+        "max block: live blocks cut to the engine's largest block (track %d, master %d)", spy(e, 0) ? spy(e, 0)->most : -1, spy(e, 200) ? spy(e, 200)->most : -1);
+  auto dir = tmpDir(); CHECK(saveSession(e, dir + "/b.airdaw").ok, "max block: save");
+  Engine f(SR, 64); f.setInsertFactory(e.insertFactory());
+  CHECK(loadSession(f, dir + "/b.airdaw").ok && spy(f, 0) && spy(f, 200) && spy(f, 0)->prepared == 64 && spy(f, 200)->prepared == 64,
+        "max block: plugins loaded with a session are prepared for that engine's largest block");
+  RenderOptions o; o.start = 0; o.end = 5000; o.tailSeconds = 0; o.bits = 32;  // the export asks for 1024
+  const auto r = renderMix(f, dir + "/b.wav", o);
+  CHECK(r.ok && spy(f, 200)->most == 64 && spy(f, 200)->seen >= 5000, "max block: the export never exceeds it either (%d)", spy(f, 200)->most);
+  std::printf("max block: plugins told the device buffer size, never handed more (live, loaded sessions, export)\n");
+}
+
 static void testMidiAndDelay() {
   // An instrument track: arrangement notes on and off on their exact samples, live notes, a stop releases them.
   { Engine e(SR);
@@ -1027,7 +1060,7 @@ static void testMidiAndDelay() {
     e.setMidiTargets(1u << 2); e.midiInput(69, 0.5f); e.process(nullptr, 0, op, 2, 512);
     CHECK(sy->log.size() == 3 && sy->log[0] == "on 67@0" && sy->log[1] == "off 67@0" && sy->log[2] == "on 69@0", "midi: live notes and the MIDI input reach it");
     // saved: kind and instrument (through the factory)
-    e.setInsertFactory([](const std::string& id, double) -> std::unique_ptr<InsertProcessor> { return id == "test:synth" ? std::make_unique<TestSynth>() : nullptr; });
+    e.setInsertFactory([](const std::string& id, double, int) -> std::unique_ptr<InsertProcessor> { return id == "test:synth" ? std::make_unique<TestSynth>() : nullptr; });
     const auto path = tmpDir() + "/midi.airdaw"; CHECK(saveSession(e, path).ok, "midi: save");
     Engine f(SR); f.setInsertFactory(e.insertFactory()); auto lr = loadSession(f, path);
     CHECK(lr.ok && f.midiKind(2) == kMidiInstrument && f.instrument(2) && f.instrument(2)->sessionId() == "test:synth" && f.drumSong(2).timeline.size() == 1
@@ -1188,6 +1221,7 @@ int main() {
   testMonitor();
   testPolarityAndReference();
   testDryMaster();
+  testMaxBlock();
   testFxLibrary();
   testComping();
 
@@ -1252,7 +1286,7 @@ int main() {
       std::string saveState() override { return "state-" + std::to_string(int(v * 100)); }
       void loadState(const std::string& s) override { st = s; v = std::stoi(s.substr(6)) / 100.f; }
       void process(float* l, float* r, int n) override { for (int i = 0; i < n; ++i) { l[i] *= 2 * v; r[i] *= 2 * v; } } };
-    auto dir = tmpDir(); Engine a(SR); a.setInsertFactory([](const std::string& id, double) -> std::unique_ptr<InsertProcessor> { return id == "test:gain" ? std::make_unique<Gain2>() : nullptr; });
+    auto dir = tmpDir(); Engine a(SR); a.setInsertFactory([](const std::string& id, double, int) -> std::unique_ptr<InsertProcessor> { return id == "test:gain" ? std::make_unique<Gain2>() : nullptr; });
     a.track(0).inputL = 0; a.track(0).armed = true; a.track(0).pan = -1.f; auto g = std::make_unique<Gain2>(); g->v = 0.25f; a.setInsertProcessor(0, 0, std::move(g));
     long k = 0; auto out = stream(a, k, 400); CHECK(std::fabs(out[300] - sigAt(300) * 0.5f) < 1e-6f, "hosted insert processes audio");
     CHECK(saveSession(a, dir + "/h.airdaw").ok, "save hosted");

@@ -8,9 +8,11 @@
 
 class Vst3Insert : public airdaw::InsertProcessor {
  public:
-  // Message thread only. Returns nullptr and fills `error` on failure. `which`: the plugin's name for a .vst3 that
-  // holds several (empty: the first).
-  static std::unique_ptr<Vst3Insert> load(const juce::File& vst3, double sampleRate, juce::String& error, const juce::String& which = {}) {
+  // Message thread only. Returns nullptr and fills `error` on failure. `maxBlock`: the engine's largest block
+  // (Engine::maxBlock(), the audio device's buffer size), told to the plugin. `which`: the plugin's name for a .vst3
+  // that holds several (empty: the first).
+  static std::unique_ptr<Vst3Insert> load(const juce::File& vst3, double sampleRate, int maxBlock, juce::String& error, const juce::String& which = {}) {
+    maxBlock = juce::jlimit(16, airdaw::kMaxBlock, maxBlock);
     static juce::AudioPluginFormatManager manager;
     static bool init = false;
     if (!init) { manager.addFormat(new juce::VST3PluginFormat()); init = true; }
@@ -22,7 +24,7 @@ class Vst3Insert : public airdaw::InsertProcessor {
     if (which.isNotEmpty()) for (int i = 0; i < found.size(); ++i) if (found[i]->name == which) { pick = i; break; }
     const auto& desc = *found[pick];
 
-    auto instance = manager.createPluginInstance(desc, sampleRate, airdaw::kMaxBlock, error);
+    auto instance = manager.createPluginInstance(desc, sampleRate, maxBlock, error);
     if (!instance) return nullptr;
 
     // Ask for stereo in/out (an instrument: stereo out); plugins that cannot do it keep their own layout.
@@ -30,7 +32,7 @@ class Vst3Insert : public airdaw::InsertProcessor {
     if (instance->getBusCount(true) > 0 && !desc.isInstrument) want.inputBuses.set(0, juce::AudioChannelSet::stereo());
     if (instance->getBusCount(false) > 0) want.outputBuses.set(0, juce::AudioChannelSet::stereo());
     if (instance->checkBusesLayoutSupported(want)) instance->setBusesLayout(want);
-    instance->prepareToPlay(sampleRate, airdaw::kMaxBlock);
+    instance->prepareToPlay(sampleRate, maxBlock);
 
     std::unique_ptr<Vst3Insert> r(new Vst3Insert());
     r->plugin_ = std::shared_ptr<juce::AudioPluginInstance>(std::move(instance));
@@ -39,7 +41,7 @@ class Vst3Insert : public airdaw::InsertProcessor {
     r->which_ = found.size() > 1 ? desc.name.toStdString() : std::string();
     r->instrument_ = desc.isInstrument;
     r->channels_ = juce::jmax(2, r->plugin_->getTotalNumInputChannels(), r->plugin_->getTotalNumOutputChannels());
-    r->scratch_.setSize(r->channels_, airdaw::kMaxBlock);
+    r->scratch_.setSize(r->channels_, maxBlock);
     r->scratch_.clear();
     r->inCh_ = r->plugin_->getTotalNumInputChannels(); r->outCh_ = r->plugin_->getTotalNumOutputChannels();
     r->midi_.ensureSize(16384);  // note events are added on the audio thread: no allocation there
@@ -51,12 +53,12 @@ class Vst3Insert : public airdaw::InsertProcessor {
     return r;
   }
   // A session id ("vst3:<path>" or "vst3:<path>#<name>") back into a plugin.
-  static std::unique_ptr<Vst3Insert> fromSessionId(const std::string& id, double sampleRate, juce::String& error) {
+  static std::unique_ptr<Vst3Insert> fromSessionId(const std::string& id, double sampleRate, int maxBlock, juce::String& error) {
     if (id.rfind("vst3:", 0) != 0) return nullptr;
     const juce::String rest(id.substr(5));
     const auto hash = rest.lastIndexOfChar('#');
     const bool named = hash > 0 && !juce::File(rest).exists();
-    return load(juce::File(named ? rest.substring(0, hash) : rest), sampleRate, error, named ? rest.substring(hash + 1) : juce::String());
+    return load(juce::File(named ? rest.substring(0, hash) : rest), sampleRate, maxBlock, error, named ? rest.substring(hash + 1) : juce::String());
   }
 
   // The editor window keeps its own reference, so it stays valid while the engine is being rebuilt.

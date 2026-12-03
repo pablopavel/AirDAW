@@ -24,7 +24,7 @@ namespace airdaw {
 constexpr int kMaxTracks = 24;
 constexpr int kNumBuses = 4;
 constexpr int kMaxInserts = 32;  // per channel (the UI shows one Inserts button, no slot count)
-constexpr int kMaxBlock = 8192;
+constexpr int kMaxBlock = 8192;  // the largest block an engine can be built for
 // Channel ids: 0..23 tracks, 100..103 buses, 200 master, 300..307 MIDI tracks (kMidiBase, drums.h).
 inline bool validChannelId(int id) {
   return (id >= 0 && id < kMaxTracks) || (id >= 100 && id < 100 + kNumBuses) || id == 200 || (id >= kMidiBase && id < kMidiBase + kMidiTracks);
@@ -137,10 +137,13 @@ struct Channel {
 
 class Engine {
  public:
-  explicit Engine(double sampleRate);
+  // maxBlock: the most samples inserts and plugins get in one process call (the audio device's buffer size; clamped
+  // to 16..kMaxBlock). process() takes any length and cuts it into pieces no longer than this.
+  explicit Engine(double sampleRate, int maxBlock = kMaxBlock);
   ~Engine();
 
   double sampleRate() const { return sr_; }
+  int maxBlock() const { return maxBlock_; }
   Channel& track(int i) { return tracks_[i]; }
   Channel& bus(int i) { return buses_[i]; }
   Channel& master() { return master_; }
@@ -355,6 +358,7 @@ class Engine {
   // UI-side ownership map (what the UI believes is installed).
   std::array<std::array<std::unique_ptr<InsertProcessor>, kMaxInserts>, kMaxTracks + kNumBuses + 1 + kMidiTracks> owned_;  // + master, MIDI
   std::vector<std::unique_ptr<InsertProcessor>> retiring_;
+  int maxBlock_ = kMaxBlock;
   InsertFactory factory_;  // removed, awaiting return from audio thread
   Spsc<Cmd, 1024> toAudio_;
   Spsc<InsertProcessor*, 1024> fromAudio_;

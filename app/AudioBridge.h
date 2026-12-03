@@ -39,15 +39,18 @@ class AudioBridge : public juce::AudioIODeviceCallback {
   void setInsertFactory(airdaw::InsertFactory f) { factory_ = std::move(f); if (owned_) owned_->setInsertFactory(factory_); }
 
   void audioDeviceAboutToStart(juce::AudioIODevice* d) override {
-    // Called with audio stopped. Rebuild the engine if the device runs at a new sample rate.
+    // Called with audio stopped. Rebuild the engine if the device runs at a new sample rate or buffer size: plugins
+    // are prepared for both (they are told the buffer size as their largest block, as other hosts do).
     const double sr = d->getCurrentSampleRate();
-    if (!owned_ || owned_->sampleRate() != sr) {
-      // New sample rate: carry the session over into a fresh engine (inserts are created per rate).
-      auto fresh = std::make_unique<airdaw::Engine>(sr);
+    const int buf = d->getCurrentBufferSizeSamples();
+    const int maxBlock = buf > 0 ? juce::jlimit(16, airdaw::kMaxBlock, buf) : airdaw::kMaxBlock;
+    if (!owned_ || owned_->sampleRate() != sr || owned_->maxBlock() != maxBlock) {
+      // Carry the session over into a fresh engine (inserts are created for the rate and the block size).
+      auto fresh = std::make_unique<airdaw::Engine>(sr, maxBlock);
       fresh->setInsertFactory(factory_);
       fresh->setWorkerThreads(-1);  // cores-1 workers; audio is stopped here
       if (owned_) {
-        auto tmp = (std::filesystem::temp_directory_path() / "airdaw_rate_change.airdaw").string();
+        auto tmp = (std::filesystem::temp_directory_path() / "airdaw_device_change.airdaw").string();
         if (airdaw::saveSession(*owned_, tmp).ok) airdaw::loadSession(*fresh, tmp);
       }
       engine_.store(fresh.get(), std::memory_order_release);
@@ -62,7 +65,7 @@ class AudioBridge : public juce::AudioIODeviceCallback {
     tone_.assign(airdaw::kMaxBlock, 0.f);
     zero_.assign(airdaw::kMaxBlock, 0.f); sysL_.assign(airdaw::kMaxBlock, 0.f); sysR_.assign(airdaw::kMaxBlock, 0.f);
     systemAudio.setOutputRate(sr);
-    bufferSize_ = d->getCurrentBufferSizeSamples();
+    bufferSize_ = buf;
     latency_ = d->getInputLatencyInSamples() + d->getOutputLatencyInSamples();
   }
   void audioDeviceStopped() override {}

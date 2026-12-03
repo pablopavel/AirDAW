@@ -13,7 +13,7 @@ struct RenderOptions {
   int64_t start = 0, end = 0;  // sample range of the song to render (end exclusive)
   double tailSeconds = 2.0;    // keep rendering after `end` so reverb/delay tails ring out
   int bits = 24;               // 24 = PCM, 32 = float
-  int blockSize = 1024;
+  int blockSize = 1024;       // at most the engine's maxBlock()
   double sampleRate = 0;       // informational (callers' reports); the engine's own rate is used for rendering
 };
 

@@ -14,7 +14,7 @@ namespace airdaw {
 
 static inline float dbToLin(float db) { return db <= -100.f ? 0.f : std::pow(10.f, db * 0.05f); }
 
-Engine::Engine(double sampleRate) : sr_(sampleRate) {
+Engine::Engine(double sampleRate, int maxBlock) : sr_(sampleRate), maxBlock_(std::clamp(maxBlock, 16, kMaxBlock)) {
   for (auto& b : busBuf_) for (auto& c : b) c.assign(kMaxBlock, 0.f);
   for (auto& c : masterBuf_) c.assign(kMaxBlock, 0.f);
   for (auto& c : refBuf_) c.assign(kMaxBlock, 0.f);
@@ -1014,7 +1014,7 @@ void Engine::process(const float* const* in, int nIn, float* const* out, int nOu
     const int64_t loopIn = tr.loopIn.load(), loopOut = tr.loopOut.load();
     const bool loopActive = tr.loopOn.load() && loopOut > loopIn;
     const int64_t pIn = tr.punchIn.load(), pOut = tr.punchOut.load();
-    int n = std::min(kMaxBlock, total - done);
+    int n = std::min(maxBlock_, total - done);  // never more than the inserts were prepared for
     if (c.playing && applyAutomation(c.pos)) n = std::min(n, 256);  // automation: re-applied every 256 samples at most
     // Count-in: tracks only monitor live input, nothing records, the position is held. The segment is
     // cut where the count-in ends so recording starts on the exact sample.

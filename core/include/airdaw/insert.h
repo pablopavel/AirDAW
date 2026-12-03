@@ -54,7 +54,8 @@ class InsertProcessor {
   std::atomic<bool> parallel_{false};
 };
 
-// Creates non-Airwindows inserts when a session is loaded (e.g. "vst3:/path/Meter.vst3").
-using InsertFactory = std::function<std::unique_ptr<InsertProcessor>(const std::string& sessionId, double sampleRate)>;
+// Creates non-Airwindows inserts when a session is loaded (e.g. "vst3:/path/Meter.vst3"). maxBlock: the engine's
+// largest block (Engine::maxBlock()), what a hosted plugin is prepared for.
+using InsertFactory = std::function<std::unique_ptr<InsertProcessor>(const std::string& sessionId, double sampleRate, int maxBlock)>;
 
 }  // namespace airdaw

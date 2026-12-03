@@ -78,6 +78,7 @@ newer (the workflow checks every Monday).
 - [ ] Scan for VST3 plugins: it runs in the background and lists effects and instruments (a plugin that crashes while being read is skipped as failed, AirDAW keeps running); Add a folder adds another place to look.
 - [ ] Insert picker: "All Those Other Plug-ins…" at the bottom of the categories lists every VST3 effect (name · maker, A to Z) and, last, Scan again; typing in the search finds them too; loading one puts it in the slot with its knobs, Open plugin window shows its editor; it saves and loads with the project and in chain presets.
 - [ ] Plugin delay compensation: a plugin with delay (e.g. a linear-phase EQ or look-ahead limiter) on one track keeps it in time with the others; the deck's latency readout shows "pdc" and its tooltip the delay; recording a new take over it lines up; an export starts on time.
+- [ ] Buffer size told to plugins: with VST3 effects and an instrument loaded, change the buffer size in Audio settings (e.g. 256, then 1024): the project carries over (plugin settings, open project, takes), plugins keep sounding right, nothing crackles more than before; IRPaul and other block-size-sensitive plugins sound right; an export with plugins sounds the same as playback.
 
 ## Drum machine (a MIDI track set to Drum machine)
 - [ ] The window stays in front of AirDAW when you click the mixer, closes only with its close button or the strip's button (lit while open), and drags smoothly.

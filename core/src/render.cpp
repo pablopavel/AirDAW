@@ -30,7 +30,7 @@ RenderResult renderMix(Engine& e, const std::string& path, const RenderOptions& 
   WavWriter wav;
   if (!wav.open(path, 2, (int)std::lround(e.sampleRate()), o.bits)) { r.error = "cannot create " + path; return r; }
   const int64_t total = (o.end - o.start) + (int64_t)std::llround(std::max(0.0, o.tailSeconds) * e.sampleRate());
-  const int bs = std::clamp(o.blockSize, 16, kMaxBlock);
+  const int bs = std::clamp(o.blockSize, 16, e.maxBlock());  // what the plugins were prepared for
   std::vector<float> l((size_t)bs), rr((size_t)bs), inter((size_t)bs * 2);
   float* out[2] = {l.data(), rr.data()};
 

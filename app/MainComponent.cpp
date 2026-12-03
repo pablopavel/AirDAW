@@ -16,9 +16,9 @@ static constexpr int kMixerFold = 200;  // a mixer squeezed below this folds awa
 static constexpr int kDivH = 14;        // a divider's height
 
 // Recreates hosted plugins from session ids ("vst3:<path>"); Airwindows effects are built in.
-static std::unique_ptr<airdaw::InsertProcessor> pluginFactory(const std::string& id, double sr) {
+static std::unique_ptr<airdaw::InsertProcessor> pluginFactory(const std::string& id, double sr, int maxBlock) {
   juce::String err;
-  return Vst3Insert::fromSessionId(id, sr, err);
+  return Vst3Insert::fromSessionId(id, sr, maxBlock, err);
 }
 
 std::unique_ptr<juce::PropertiesFile> MainComponent::makeProps(bool snapshot) {
@@ -727,7 +727,7 @@ void MainComponent::newSession() {
         if (r != 1) return;
         auto* e = bridge_.engine(); if (!e) return;
         e->transport().stop();
-        airdaw::Engine blank(e->sampleRate());
+        airdaw::Engine blank(e->sampleRate(), e->maxBlock());
         auto tmp = (juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw_blank.airdaw")).getFullPathName().toStdString();
         airdaw::saveSession(blank, tmp); airdaw::loadSession(*e, tmp);
         autoRec_.disarmAll();
@@ -1191,7 +1191,7 @@ void MainComponent::startExport(const exporter::Settings& s, const juce::File& m
   // Copy the current state (unsaved changes too) into a fresh engine.
   auto tmp = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw_export.airdaw");
   if (!airdaw::saveSession(*e, tmp.getFullPathName().toStdString()).ok) { note("EXPORT FAILED: cannot snapshot the session", true); return; }
-  auto copy = std::make_unique<airdaw::Engine>(e->sampleRate());
+  auto copy = std::make_unique<airdaw::Engine>(e->sampleRate(), e->maxBlock());  // plugins prepared as in the live mix
   copy->setInsertFactory(pluginFactory);
   auto lr = airdaw::loadSession(*copy, tmp.getFullPathName().toStdString());
   tmp.deleteFile();
@@ -1232,7 +1232,7 @@ void MainComponent::loadMeter(const juce::File& vst3, bool quiet) {
   auto* e = bridge_.engine(); if (!e) return;
   if (const int old = findMeter(*e); old >= 0 && old != kMeterSlot) e->setInsert(ui::kMasterId, old, "");  // never two meters
   juce::String err;
-  auto ins = Vst3Insert::load(vst3, e->sampleRate(), err);
+  auto ins = Vst3Insert::load(vst3, e->sampleRate(), e->maxBlock(), err);
   if (!ins) { if (!quiet) note("Meter load failed: " + err, true); return; }
   if (!snapshotMode_) { props_->setValue("meterPath", vst3.getFullPathName()); props_->saveIfNeeded(); }
   if (!e->setInsertProcessor(ui::kMasterId, kMeterSlot, std::move(ins))) { note("Could not install the meter", true); return; }
@@ -1980,7 +1980,7 @@ void MainComponent::runScenario(const juce::String& nameIn) {
           for (auto& d : cat.instruments()) if (!have && d.name.containsIgnoreCase(want)) { pick = d; have = true; }
         if (have) {
           juce::String err;
-          auto inst = Vst3Insert::load(juce::File(pick.fileOrIdentifier), e->sampleRate(), err, cat.severalInFile(pick) ? pick.name : juce::String());
+          auto inst = Vst3Insert::load(juce::File(pick.fileOrIdentifier), e->sampleRate(), e->maxBlock(), err, cat.severalInFile(pick) ? pick.name : juce::String());
           *out << "load " << pick.name << ": " << (inst ? "ok" : "FAILED " + err) << (inst ? ", latency " + juce::String(inst->latencySamples()) : juce::String()) << "\n";
           if (inst) e->setInstrument(m, std::move(inst));
           { airdaw::DrumSong t; t.timeline = {{0.0, 1.0, 60, 0.9f}, {1.0, 1.0, 64, 0.9f}, {2.0, 2.0, 67, 0.9f}}; e->setDrumSong(m, t); }
@@ -1991,7 +1991,8 @@ void MainComponent::runScenario(const juce::String& nameIn) {
           juce::Timer::callAfterDelay(1500, [sp, out, m, peak] {
             if (!sp) return; auto* en = sp->bridge_.engine(); if (!en) return;
             *out << "loudest while the note is held (track or master): " << juce::String(*peak, 4) << ", plugin delay " << (juce::int64)en->pluginDelay()
-                 << ", audio callbacks " << (int)sp->bridge_.callbacks.load() << "\n";
+                 << ", audio callbacks " << (int)sp->bridge_.callbacks.load()
+                 << ", device buffer " << sp->bridge_.bufferSamples() << ", plugins prepared for " << en->maxBlock() << "\n";
             en->hitPad(m, 60, 0.f);
             if (sp->midiWinTrack_ != m) sp->showMidi(m);
             juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("airdaw-vst3.txt").replaceWithText(*out);
