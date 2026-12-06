@@ -26,7 +26,7 @@ static juce::File projectArg(const juce::String& commandLine) {
 class AirDawApp : public juce::JUCEApplication {
  public:
   const juce::String getApplicationName() override { return "AirDAW"; }
-  const juce::String getApplicationVersion() override { return "0.1.0"; }
+  const juce::String getApplicationVersion() override { return "0.1.1"; }
   // One AirDAW at a time (two would fight over the ASIO driver): opening another project from Explorer hands it to the
   // running window. Snapshot test runs are separate instances.
   bool moreThanOneInstanceAllowed() override {

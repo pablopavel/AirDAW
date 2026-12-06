@@ -6,7 +6,7 @@ Lightweight open-source DAW built around the Airwindows effects. License: AGPLv3
 ASIO and WASAPI built in). It is not code-signed, so Windows SmartScreen may ask once: "More info" > "Run anyway".
 
 ## Download (macOS, Linux)
-From the [Releases page](https://github.com/pablopavel/AirDAW/releases) (newest AirDAW release, e.g. `v0.1.0`; the
+From the [Releases page](https://github.com/pablopavel/AirDAW/releases) (newest AirDAW release, e.g. `v0.1.1`; the
 "Airwindows plugin library" releases there are for the Plugins panel). Built by GitHub Actions
 ([`.github/workflows/build.yml`](.github/workflows/build.yml)); the Windows zip is attached there too.
 - **macOS** 10.15 or later, Apple silicon and Intel (`AirDAW-macOS.zip`): unzip and move `AirDAW.app` to Applications. It
