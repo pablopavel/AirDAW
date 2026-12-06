@@ -254,7 +254,7 @@ class MeterDock : public juce::Component {
     if (!plugin_ && !darkOn_) {
       g.setColour(Theme::dim()); g.setFont(Theme::uiFont(13.f));
       g.drawFittedText("The Airwindows Hit Record Meter is a free VST3 (github.com/airwindows/Meter/releases). "
-                       "Load it once; it sits on the last master insert and its display shows here.",
+                       "Load it once; it measures the master (after every insert) and its display shows here.",
                        meterArea().reduced(16).withTrimmedBottom(50), juce::Justification::centred, 4);
     }
     g.setColour(juce::Colours::black); g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(0.5f), T().rad(6.f), 1.f);

@@ -58,7 +58,10 @@ class MainComponent : public juce::Component, public juce::DragAndDropContainer,
  public:
   // A project opened from Explorer (double-click / "Open with"): loaded once the audio engine is up.
   void openOnStart(const juce::File& f) { pendingOpen_ = f; }
-  void openFromOtherInstance(const juce::File& f) { if (autoEngine_) openSessionFile(f); else pendingOpen_ = f; }
+  void openFromOtherInstance(const juce::File& f) {
+    if (autoEngine_) askToSave("opening " + f.getFileNameWithoutExtension(), [this, f] { openSessionFile(f); });
+    else pendingOpen_ = f;
+  }
   // Closing the app: when takes were recorded since the last save (or the project was never saved), asks first:
   // Save / Quit without saving / Cancel. A take still recording is stopped and kept before asking.
   void requestQuit(std::function<void()> quit);
@@ -69,9 +72,17 @@ class MainComponent : public juce::Component, public juce::DragAndDropContainer,
   bool saveProjectAs(const juce::File& chosen);
   std::set<std::string> takePaths();  // every take file the session refers to
   std::vector<uint64_t> midiPrints();  // per MIDI track: a fingerprint of its notes (timeline, patterns, placements)
-  void markTakesSaved() { savedTakes_ = takePaths(); savedMidi_ = midiPrints(); }
-  std::set<std::string> savedTakes_;  // the take files in the project as last saved / opened
-  std::vector<uint64_t> savedMidi_;   // the MIDI notes then (midiPrints)
+  // The project as last saved / opened: its take files, its MIDI notes and its whole state (the undo snapshot: mixer,
+  // inserts and their settings, tracks, tempo, project data). unsaved(): anything differs from that.
+  void markSaved();
+  std::string projectState(airdaw::Engine& e);
+  bool unsaved();
+  std::set<std::string> savedTakes_;
+  std::vector<uint64_t> savedMidi_;
+  std::string savedState_;
+  // Asks to save first when the project has unsaved changes (closing, opening another project); then runs `go`.
+  // `action`: what happens next ("closing", "opening another project").
+  void askToSave(const juce::String& action, std::function<void()> go);
   bool savedBaseline_ = false;
   bool quitAsked_ = false, askInSnapshot_ = false;  // askInSnapshot_: the "quit-ask" snapshot scenario
   void setSessionFile(const juce::File& f);
@@ -80,6 +91,7 @@ class MainComponent : public juce::Component, public juce::DragAndDropContainer,
   void collectTakes();
   void chooseMeterPlugin();
   void loadMeter(const juce::File& vst3, bool quiet = false);
+  juce::String meterFailed_;  // a meter file that would not load (not retried until another is chosen)
   int findMeter(airdaw::Engine& e) const;  // the master slot holding the Hit Record Meter, -1: none
   void openPluginWindow(int channelId, int slot);
   void updateDeviceStatus();

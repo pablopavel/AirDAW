@@ -14,8 +14,9 @@ static int numInputs(AppCtx& ctx) {
 static void syncInserts(AppCtx& ctx, airdaw::Engine& e, int id, InsertSlot& b) {
   int n = 0; bool lit = false;
   juce::StringArray names;
+  const int hidden = ctx.hiddenInsert ? ctx.hiddenInsert(id) : -1;  // the master's Hit Record Meter (the meter dock's)
   for (int s = 0; s < airdaw::kMaxInserts; ++s)
-    if (auto* fx = e.insertAt(id, s)) {
+    if (auto* fx = s != hidden ? e.insertAt(id, s) : nullptr) {
       ++n; lit |= !fx->bypassed();
       names.add(juce::String(n) + ". " + juce::String(fx->name()) + (fx->bypassed() ? " (bypassed)" : ""));
     }

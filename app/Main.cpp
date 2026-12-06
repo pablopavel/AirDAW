@@ -85,7 +85,7 @@ class AirDawApp : public juce::JUCEApplication {
                            "(Project > Error log).")
         .withButton("OK", 0), nullptr);
   }
-  // Close button, Alt+F4, Cmd+Q, logout: asks first when there is recorded audio that was never saved.
+  // Close button, Alt+F4, Cmd+Q, logout: asks to save first when the project has unsaved changes.
   void systemRequestedQuit() override {
     if (window_ && window_->content) window_->content->requestQuit([] { quit(); });
     else quit();

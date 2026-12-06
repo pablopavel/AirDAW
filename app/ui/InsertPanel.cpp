@@ -942,8 +942,9 @@ void InsertPanel::rebuild() {
   row_.rack = rack_;
   tagMidi(mix_, "ch." + juce::String(ch_) + ".mix");
   cards_.clear(); addCard_.reset();
+  const int hidden = keepSlot ? keepSlot(ch_) : -1;  // the master's Hit Record Meter: the meter dock shows it
   for (int s = 0; s < airdaw::kMaxInserts; ++s)
-    if (e->insertAt(ch_, s)) {
+    if (s != hidden && e->insertAt(ch_, s)) {
       if (rack_) cards_.push_back(std::make_unique<RackCard>(*this, s));
       else cards_.push_back(std::make_unique<ClassicCard>(*this, s));
       row_.addAndMakeVisible(*cards_.back());
@@ -953,7 +954,7 @@ void InsertPanel::rebuild() {
   addAt_ = (int)cards_.size();
   if (free >= 0) {
     // the add card stands where the new plugin will go in the chain (before a Hit Record Meter at the end)
-    addAt_ = 0; for (int s = 0; s < free; ++s) addAt_ += e->insertAt(ch_, s) != nullptr;
+    addAt_ = 0; for (int s = 0; s < free; ++s) addAt_ += s != hidden && e->insertAt(ch_, s) != nullptr;
     addCard_ = std::make_unique<AddCard>(*this, ctx_, ch_, free, showOld_, rack_, [this](int loaded) {
       target_ = -1; if (loaded >= 0) { open_[ch_][loaded] = true; preset_[ch_].erase(loaded); }
       key_.clear(); rebuild(); if (ctx_.layoutChanged) ctx_.layoutChanged(); });

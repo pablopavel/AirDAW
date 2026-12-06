@@ -203,7 +203,10 @@ MainComponent::MainComponent(bool snapshotMode) : snapshotMode_(snapshotMode) {
   setWantsKeyboardFocus(true);
   addKeyListener(this);
   clickAway_.onDown = [this](const juce::MouseEvent& e) { clickedSomewhere(e); };
-  inserts_.keepSlot = [this](int ch) { auto* e = bridge_.engine(); return ch == ui::kMasterId && e ? findMeter(*e) : -1; };  // the meter stays
+  // The Hit Record Meter belongs to the meter dock: it is not shown in the master chain, so it can not be removed there,
+  // and chain presets leave it alone.
+  inserts_.keepSlot = [this](int ch) { auto* e = bridge_.engine(); return ch == ui::kMasterId && e ? findMeter(*e) : -1; };
+  ctx_.hiddenInsert = inserts_.keepSlot;
   clickAway_.onTouched = [this] { undoTouched_ = juce::Time::getMillisecondCounterHiRes(); };
   if (!snapshotMode_) juce::Desktop::getInstance().addGlobalMouseListener(&clickAway_);
   {  // MIDI Learn
@@ -758,7 +761,7 @@ void MainComponent::newSession() {
         ui::AppCtx::applyMetronomeDefaults(*e, *props_);  // your usual click, not the factory one
         undoReset();
         inserts_.close(); ctx_.viewTrack = -1; resetMeters();
-        setSessionFile({}); markTakesSaved(); note("New project");
+        setSessionFile({}); markSaved(); note("New project");
         restoreProjectReference(false);
         if (midi_) midi_->loadProjectMappings();
       });
@@ -796,16 +799,49 @@ std::vector<uint64_t> MainComponent::midiPrints() {
   return v;
 }
 
+// The project's state for "unsaved changes": the undo snapshot without the Hit Record Meter's own stored state (its
+// display size, which changes whenever the meter dock is laid out: not a change to the project).
+std::string MainComponent::projectState(airdaw::Engine& e) {
+  auto s = airdaw::undoState(e);
+  const int ms = findMeter(e);
+  if (ms < 0) return s;
+  auto v = juce::JSON::parse(juce::String::fromUTF8(s.data(), (int)s.size()));
+  if (auto* chans = v["channels"].getArray())
+    for (auto& ch : *chans)
+      if ((int)ch["id"] == ui::kMasterId)
+        if (auto* ins = ch["inserts"].getArray())
+          for (auto& f : *ins)
+            if ((int)f["slot"] == ms)
+              if (auto* o = f.getDynamicObject()) o->removeProperty("state");
+  return juce::JSON::toString(v, true).toStdString();
+}
+
+void MainComponent::markSaved() {
+  savedTakes_ = takePaths(); savedMidi_ = midiPrints();
+  if (auto* e = bridge_.engine()) savedState_ = projectState(*e);
+}
+
+bool MainComponent::unsaved() {
+  auto* e = bridge_.engine(); if (!e) return false;
+  return projectState(*e) != savedState_;
+}
+
 void MainComponent::requestQuit(std::function<void()> quit) {
   auto* e = bridge_.engine();
   if ((snapshotMode_ && !askInSnapshot_) || !e) { quit(); return; }
+  askToSave("closing", std::move(quit));
+}
+
+void MainComponent::askToSave(const juce::String& action, std::function<void()> go) {
+  auto* e = bridge_.engine();
+  if (!e) { go(); return; }
   if (quitAsked_) return;  // already asking
   if (e->transport().recording.load() || e->transport().countingIn()) {
     // Stop the take so its file is finished and it joins the session, then ask (the writer needs a moment).
     e->transport().stop();
     note("Recording stopped");
     quitAsked_ = true;
-    juce::Timer::callAfterDelay(900, [this, quit] { quitAsked_ = false; requestQuit(quit); });
+    juce::Timer::callAfterDelay(900, [this, action, go] { quitAsked_ = false; askToSave(action, go); });
     return;
   }
   collectTakes();
@@ -813,23 +849,28 @@ void MainComponent::requestQuit(std::function<void()> quit) {
   for (const auto& p : takePaths()) if (!savedTakes_.count(p)) ++fresh;
   const auto prints = midiPrints();
   for (size_t m = 0; m < prints.size(); ++m) if (m >= savedMidi_.size() || prints[m] != savedMidi_[m]) ++midi;
-  if (fresh == 0 && midi == 0) { quit(); return; }
+  if (fresh == 0 && midi == 0 && !unsaved()) { go(); return; }
   const bool never = sessionFile_ == juce::File();
   juce::String what;
   if (fresh) what << fresh << (fresh == 1 ? " recorded take" : " recorded takes");
   if (fresh && midi) what << " and ";
   if (midi) what << "MIDI notes on " << midi << (midi == 1 ? " MIDI track" : " MIDI tracks");
   const juce::String msg = never
-      ? "This project has never been saved and has " + what + ".\n\nSave it before closing? Otherwise the project is lost" + juce::String(fresh ? " (recorded audio is left in the Untitled scratch folder)." : ".")
-      : sessionName() + " has " + what + " that are not in the saved project yet.\n\nSave before closing?";
+      ? (what.isEmpty() ? juce::String("This project has never been saved.")
+                        : "This project has never been saved and has " + what + ".")
+        + "\n\nSave it before " + action + "? Otherwise the project is lost" + juce::String(fresh ? " (recorded audio is left in the Untitled scratch folder)." : ".")
+      : (what.isEmpty() ? sessionName() + " has changes that are not saved."
+                        : sessionName() + " has " + what + " that are not in the saved project yet.")
+        + "\n\nSave before " + action + "?";
   quitAsked_ = true;
+  const bool closing = action == "closing";
   juce::AlertWindow::showAsync(juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::WarningIcon)
-      .withTitle(fresh ? "Unsaved audio" : "Unsaved MIDI").withMessage(msg)
-      .withButton(never ? "Save as..." : "Save", 1).withButton("Quit without saving", 2).withButton("Cancel", 0),
-      [this, quit](int r) {
+      .withTitle(fresh ? "Unsaved audio" : midi ? "Unsaved MIDI" : "Unsaved changes").withMessage(msg)
+      .withButton(never ? "Save as..." : "Save", 1).withButton(closing ? "Quit without saving" : "Don't save", 2).withButton("Cancel", 0),
+      [this, go](int r) {
         quitAsked_ = false;
-        if (r == 1) saveSession(false, quit);
-        else if (r == 2) quit();
+        if (r == 1) saveSession(false, go);
+        else if (r == 2) go();
       });
 }
 
@@ -837,7 +878,7 @@ void MainComponent::saveSession(bool saveAs, std::function<void()> then) {
   auto* e = bridge_.engine(); if (!e) return;
   if (!saveAs && sessionFile_ != juce::File()) {
     auto r = airdaw::saveSession(*e, sessionFile_.getFullPathName().toStdString());
-    if (r.ok) { note("Saved " + sessionFile_.getFileName()); markTakesSaved(); cloudBackup(); if (then) then(); }
+    if (r.ok) { note("Saved " + sessionFile_.getFileName()); markSaved(); cloudBackup(); if (then) then(); }
     else note("SAVE FAILED: " + r.error);
     return;
   }
@@ -927,7 +968,7 @@ bool MainComponent::saveProjectAs(const juce::File& chosen) {
   if (copied) msg << ", copied " << copied << " take(s) into its audio folder";
   if (failed) msg << ". WARNING: " << failed << " take file(s) missing or could not be copied";
   note(msg, failed > 0);
-  markTakesSaved();
+  markSaved();
   cloudBackup();
   return failed == 0;  // missing takes: stay open so the warning is seen
 }
@@ -935,7 +976,10 @@ bool MainComponent::saveProjectAs(const juce::File& chosen) {
 void MainComponent::openSession() {
   chooser_ = std::make_shared<juce::FileChooser>("Open project", sessionFile_ == juce::File() ? projectsRoot() : sessionFolder().getParentDirectory(), "*.airdaw");
   chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-      [this](const juce::FileChooser& c) { auto f = c.getResult(); if (f != juce::File()) openSessionFile(f); });
+      [this](const juce::FileChooser& c) {
+        auto f = c.getResult();
+        if (f != juce::File()) askToSave("opening " + f.getFileNameWithoutExtension(), [this, f] { openSessionFile(f); });
+      });
 }
 
 void MainComponent::openSessionFile(const juce::File& f) {
@@ -945,7 +989,7 @@ void MainComponent::openSessionFile(const juce::File& f) {
   autoRec_.disarmAll();
   inserts_.close(); ctx_.viewTrack = -1; resetMeters();
   setSessionFile(f);
-  markTakesSaved();
+  markSaved();
   restoreProjectReference(true);
   if (midi_) midi_->loadProjectMappings();
   undoReset();
@@ -1292,6 +1336,7 @@ void MainComponent::loadMeter(const juce::File& vst3, bool quiet) {
   if (!ins) { if (!quiet) note("Meter load failed: " + err, true); return; }
   if (!snapshotMode_) { props_->setValue("meterPath", vst3.getFullPathName()); props_->saveIfNeeded(); }
   if (!e->setInsertProcessor(ui::kMasterId, kMeterSlot, std::move(ins))) { note("Could not install the meter", true); return; }
+  meterFailed_.clear();
   if (!quiet) note("Hit Record Meter loaded at the end of the master chain");
   if (!dockShown_) { dockShown_ = true; resized(); }
 }
@@ -1342,6 +1387,9 @@ void MainComponent::timerCallback() {
     }
   }
   if (e && e != autoEngine_) {  // first run, or the engine was rebuilt for a new sample rate
+    // A new sample rate / buffer size rebuilds the engine from a copy: a project that was saved stays "saved".
+    auto* was = bridge_.lastRetired();
+    const bool wasClean = was && savedBaseline_ && projectState(*was) == savedState_;
     autoEngine_ = e;
     pluginWindow_.reset();
     dock_.setPlugin(nullptr);   // the hosted plugins belong to the old engine
@@ -1360,7 +1408,6 @@ void MainComponent::timerCallback() {
     if (!snapshotMode_) restoreProjectReference(false);
     setSessionFile(sessionFile_);
     applyAutoSaveSettings();
-    if (!savedBaseline_) { savedBaseline_ = true; markTakesSaved(); }  // the empty project at launch (not on a device change)
     if (pendingOpen_ != juce::File()) { const auto f = pendingOpen_; pendingOpen_ = juce::File(); openSessionFile(f); }
     if (!snapshotMode_ && !recoveryChecked_) { recoveryChecked_ = true; checkRecovery(); }
     if (!snapshotMode_ && !pluginsChecked_) {  // once per launch: library problems, scheduled update check
@@ -1372,6 +1419,8 @@ void MainComponent::timerCallback() {
     // Bring the Hit Record Meter back if it was set up before and the session has none.
     const juce::File mp(props_->getValue("meterPath"));
     if (findMeter(*e) < 0 && mp.exists()) loadMeter(mp, true);
+    if (!savedBaseline_) { savedBaseline_ = true; markSaved(); }  // the empty project at launch (its meter included)
+    else if (wasClean) markSaved();
     if (!snapshotMode_) undoReset();  // a new engine (first run or a new sample rate): the history starts here
   }
   if (undoOn_ && e && !e->transport().recording.load() && !e->transport().countingIn()) {
@@ -1393,6 +1442,16 @@ void MainComponent::timerCallback() {
     // Keep the meter at the end of the master chain (a project from before, or a drag, may have put it elsewhere);
     // the effects after it move up one, in the same order.
     if (const int ms = findMeter(*e); ms >= 0 && ms != kMeterSlot) inserts_.moveInsert(ui::kMasterId, ms, kMeterSlot, true);
+    // Gone (a project saved without it was opened, an undo): bring it back once a second; a file that fails to load
+    // is not tried again until the meter is chosen anew.
+    if (tick_ % 30 == 0 && findMeter(*e) < 0) {
+      const auto mp = props_->getValue("meterPath");
+      if (mp.isNotEmpty() && mp != meterFailed_) {
+        const bool clean = !unsaved();  // the meter coming back is not a change to the project
+        if (juce::File(mp).exists()) loadMeter(juce::File(mp), true);
+        if (findMeter(*e) < 0) meterFailed_ = mp; else if (clean) markSaved();
+      }
+    }
     auto* v = dynamic_cast<Vst3Insert*>(e->insertAt(ui::kMasterId, kMeterSlot));
     dock_.setPlugin(v ? v->plugin() : nullptr);
     e->monitor().listenSlot = v ? kMeterSlot : -1;  // the Hit Record Meter measures what is heard (the reference on B)
@@ -1744,6 +1803,19 @@ void MainComponent::runScenario(const juce::String& nameIn) {
     runScenario("drums");
     askInSnapshot_ = true;
     requestQuit([] {});
+  }
+  if (name == "quit-clean" || name == "quit-ask-mix") {
+    // test hooks: closing a project with nothing changed (the meter loaded and playing: it must not count as a change)
+    // closes without a question; one fader moved asks "Unsaved changes"
+    if (props_->getValue("meterPath").isEmpty()) props_->setValue("meterPath", R"(C:\Program Files\Common Files\VST3\Meter.vst3\Contents\x86_64-win\Meter.vst3)");
+    loadMeter(juce::File(props_->getValue("meterPath")), true);
+    markSaved();  // as at launch
+    e->transport().seek(0); e->transport().play();
+    if (name == "quit-ask-mix") e->track(1).gainDb = -6.f;
+    juce::Timer::callAfterDelay(4000, [this] {
+      askInSnapshot_ = true;
+      requestQuit([this] { note("quit-clean: closed without asking"); });
+    });
   }
   if (name == "quit-ask") {  // the "Unsaved audio" question on closing an Untitled session with recorded takes
     runScenario("takes");
@@ -2257,6 +2329,13 @@ void MainComponent::runScenario(const juce::String& nameIn) {
     midi_->arm("ch.2.mute");  // left armed: "Move a controller..."
     if (name == "midimap") showMidiMappings();
   }
+  if (name == "listen-light" || name == "listen-light-nometer") {  // test hook: Listen mode with the plugin's own (light) view
+    if (name == "listen-light") {
+      if (props_->getValue("meterPath").isEmpty()) props_->setValue("meterPath", R"(C:\Program Files\Common Files\VST3\Meter.vst3\Contents\x86_64-win\Meter.vst3)");
+      loadMeter(juce::File(props_->getValue("meterPath")), true);
+    }
+    setListen(true); dock_.setDark(false);
+  }
   if (name == "listen") {
     ctx_.notes.items = {{12.0, "vocal too loud in chorus"}, {31.5, "check bass at the drop"}};  // in memory only
     setListen(true);
@@ -2267,7 +2346,7 @@ void MainComponent::runScenario(const juce::String& nameIn) {
 void MainComponent::takeSnapshot(const juce::File& png, const juce::String& scenario) {
   juce::Timer::callAfterDelay(1500, [this, png, scenario] {
     runScenario(scenario);
-    juce::Timer::callAfterDelay(scenario == "plugins-install" || scenario == "plugins-check" ? 12000 : 1500,
+    juce::Timer::callAfterDelay(scenario == "plugins-install" || scenario == "plugins-check" ? 12000 : scenario.startsWith("quit-clean") || scenario == "quit-ask-mix" ? 5000 : 1500,
                                 [this, png, scenario] { snapshotWhenDone(png, scenario, 0); });
   });
 }

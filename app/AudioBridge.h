@@ -127,6 +127,8 @@ class AudioBridge : public juce::AudioIODeviceCallback {
     return routed_.data();
   }
 
+  // The engine just replaced (message thread, before releaseRetired()), or null.
+  airdaw::Engine* lastRetired() { std::lock_guard<std::mutex> lk(retiredLock_); return retired_.empty() ? nullptr : retired_.back().get(); }
   // Message thread, after the UI has dropped everything that belonged to replaced engines.
   void releaseRetired() {
     std::vector<std::unique_ptr<airdaw::Engine>> old;

@@ -79,6 +79,7 @@ struct AppCtx {
   juce::uint32 windowMovedAt = 0;                             // a secondary window is being dragged (the main UI slows down)
   std::function<bool(int channelId, int slot)> isCardOpen;    // insert card expanded in the panel
   std::function<int()> insertPanelChannel;                    // the channel the insert panel shows (-1: closed)
+  std::function<int(int channelId)> hiddenInsert;             // a slot not shown in the chain (the master's Hit Record Meter), -1: none
   std::function<void(int channelId, int slot)> openPluginWindow;  // a hosted VST3's own editor window
   std::function<void(int channelId, int from, int to)> moveInsert;  // reorder a chain (drag and drop)
   std::function<void(int moving, int onto, bool after)> moveStrip;  // reorder the mixer's strips (drag and drop)

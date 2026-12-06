@@ -3,7 +3,7 @@
 Built and covered by the engine tests and snapshot checks, but not yet tried with real hardware and real recordings.
 When something works, it is removed from this list; when it doesn't, it gets a note and a fix.
 
-Last updated: 2026-11-29
+Last updated: 2026-12-05
 
 ## Dry master (the master strip: second fader, Wet / Both / Dry)
 - [ ] New project: Wet is lit, the dry fader is at -inf; playback sounds exactly as before.
@@ -13,6 +13,11 @@ Last updated: 2026-11-29
 - [ ] The VU meters, LUFS / true peak readouts, Hit Record Meter and Listen suite follow Wet / Both / Dry (they read what leaves the master); each fader's ladder reads its own path.
 - [ ] Export renders what is selected (Both: wet + dry). Save, reopen: dry fader, polarity and Wet / Both / Dry come back. Ctrl+Z undoes them.
 - [ ] The master's level ladders are wider; with the window short, the master strip still fits (VU and correlation give way first).
+
+## Hit Record Meter
+- [ ] The master's insert rack and its Inserts count no longer show the Hit Record Meter (so it can not be removed there); it still measures the master in the meter dock.
+- [ ] Listen mode: Dark view off → the plugin's own display shows (no "Load Hit Record Meter" prompt); on again → the dark view. Same in the normal view.
+- [ ] Open a project saved without the meter (or from before): the meter comes back by itself within a second, and the project does not count as changed.
 
 ## Low-memory and slow computers
 - [ ] Big project on a low-memory laptop (or many long takes): it opens and plays without running out of memory; takes past a quarter of the computer's memory play straight from their files and sound the same; playing from a new position has no clicks after a moment.
@@ -150,6 +155,8 @@ newer (the workflow checks every Monday).
 - [ ] Unsaved audio on close, saved project: record another take without saving, close → asks "Save" (saves in place, then closes). After Ctrl+S, closing asks nothing.
 - [ ] Unsaved MIDI on close: new project, add notes on a MIDI track (drum machine or instrument, played in or drawn), close → "Unsaved MIDI" asks the same; after saving, closing asks nothing. Changing the audio device in between does not make it ask.
 - [ ] Unsaved audio on close while recording: close during a take → recording stops, the take is kept, then the question appears.
+- [ ] Unsaved changes on close: open a saved project, move a fader (or a pan, an insert, a plugin setting, the tempo), close → "Unsaved changes" asks Save / Quit without saving / Cancel. Open it, play it, switch Listen / Dark view, change the audio device, close → asks nothing.
+- [ ] Unsaved changes on Open: with an unsaved change, Project > Open another project → asks "Save before opening …?" first (Save / Don't save / Cancel).
 
 ## Deferred (not testing VST3 plugins for now)
 - [ ] A hosted VST3 module: "Open plugin window" still opens it.
